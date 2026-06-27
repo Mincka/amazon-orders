@@ -85,6 +85,9 @@ class Selectors:
     ORDER_HISTORY_ENTITY_SELECTOR = ["div.order-card",
                                      "div.order"]
     ORDER_HISTORY_COUNT_SELECTOR = ".js-yo-container span.num-orders"
+    # The time-period filter dropdown on the Order history page; its "year-YYYY" options enumerate
+    # every year for which the account has Order history.
+    ORDER_HISTORY_TIME_FILTER_SELECTOR = "option[value^='year-']"
     ORDER_DETAILS_ENTITY_SELECTOR = ["div#orderDetails",
                                      "div#ordersContainer"]
     ITEM_ENTITY_SELECTOR = ["[data-component='purchasedItems'] .a-fixed-left-grid",
@@ -107,8 +110,12 @@ class Selectors:
     ORDER_SKIP_TOTALS = [
         # Identifies a cancelled order on the history page
         Selector("div.yohtmlc-shipment-status-primaryText", "Cancelled"),
-        # Identifies a cancelled order on the details page
-        Selector("h4.a-alert-heading", text_contains="cancelled")
+        # Identifies a cancelled order on the history page on amazon.fr ("Annulé"/"Annulé(s)"/"Annulée")
+        Selector("div.yohtmlc-shipment-status-primaryText", text_contains="annul"),
+        # Identifies a cancelled order on the details page (amazon.com "cancelled", amazon.fr
+        # "Cette commande a été annulée")
+        Selector("h4.a-alert-heading", text_contains="cancelled"),
+        Selector("h4.a-alert-heading", text_contains="annul")
     ]
 
     #####################################
@@ -129,7 +136,13 @@ class Selectors:
     FIELD_ITEM_PRICE_SELECTOR = ["[data-component='unitPrice'] .a-text-price :not(.a-offscreen)",
                                  ".yohtmlc-item .a-color-price"]
     FIELD_ITEM_SELLER_SELECTOR = ["[data-component='orderedMerchant']"] + FIELD_ITEM_TAG_ITERATOR_SELECTOR
-    FIELD_ITEM_RETURN_SELECTOR = ["[data-component='itemReturnEligibility']"] + FIELD_ITEM_TAG_ITERATOR_SELECTOR
+    # The details page exposes return eligibility as its own component; the order history listing
+    # renders it as a small span in the item's right-hand column (amazon.fr: "Fenêtre de retour
+    # fermée le ..." / "Retour ou rétractation: éligible jusqu'au ..."). A text_contains filter
+    # narrows the broad selectors to the return line.
+    FIELD_ITEM_RETURN_SELECTOR = (["[data-component='itemReturnEligibility']",
+                                   "div.a-col-right span.a-size-small"]
+                                  + FIELD_ITEM_TAG_ITERATOR_SELECTOR)
 
     #####################################
     # CSS selectors for Order fields
@@ -144,17 +157,40 @@ class Selectors:
                                    ".order-date-invoice-item :is(bdi, span)[dir='ltr']",
                                    ".yohtmlc-order-id :is(bdi, span)[dir='ltr']",
                                    ":is(bdi, span)[dir='ltr']"]
-    FIELD_ORDER_GRAND_TOTAL_SELECTOR = ["div.yohtmlc-order-total span.value",
-                                        "div.order-header div.a-column.a-span2",
-                                        "div.order-header div.a-col-left .a-span9"]
+    FIELD_ORDER_GRAND_TOTAL_SELECTOR = [
+        # Order details page: the grand total is the only bold row in the order-summary block, so
+        # match its bold value directly. Locale-independent (amazon.com "Grand Total", amazon.fr
+        # "Montant total TTC", etc.).
+        "[data-component='orderSubtotals'] .a-span-last span.a-text-bold",
+        "div#od-subtotals .a-span-last span.a-text-bold",
+        # Order history listing page columns.
+        "div.yohtmlc-order-total span.value",
+        "div.order-header div.a-column.a-span2",
+        "div.order-header div.a-col-left .a-span9",
+        # Digital orders (e.g. amazon.fr Audible/Kindle) render the total in a wider,
+        # last column rather than the physical-order a-span2 column.
+        "div.order-header div.a-column.a-span8.a-span-last"]
     FIELD_ORDER_PLACED_DATE_SELECTOR = ["[data-component='orderDate']",
                                         "span.order-date-invoice-item",
                                         "[data-component='briefOrderInfo'] div.a-column",
+                                        "div.a-column.a-span4 li.order-header__header-list-item",
                                         "div:is(.a-span3, .a-span12)"]
     FIELD_ORDER_PAYMENT_METHOD_SELECTOR = "img.pmts-payment-credit-card-instrument-logo"
     FIELD_ORDER_PAYMENT_METHOD_LAST_4_SELECTOR = "span:has(img.pmts-payment-credit-card-instrument-logo):last-child"
+    # amazon.fr renders payment in a Next.js widget with stable test ids instead of the .com image.
+    # Prefer the instrument that has a card number (e.g. the card over a gift card), else the first.
+    FIELD_ORDER_PAYMENT_METHOD_FR_SELECTOR = [
+        "[data-component='viewPaymentPlanSummaryWidget'] "
+        "[data-testid='payment-instrument']:has([data-testid='payment-instrument-number']) "
+        "[data-testid='payment-instrument-name']",
+        "[data-component='viewPaymentPlanSummaryWidget'] [data-testid='payment-instrument-name']"]
+    FIELD_ORDER_PAYMENT_METHOD_LAST_4_FR_SELECTOR = \
+        "[data-component='viewPaymentPlanSummaryWidget'] [data-testid='payment-instrument-number']"
     FIELD_ORDER_SUBTOTALS_TAG_ITERATOR_SELECTOR = ["[data-component='orderSubtotals'] div.a-row",
-                                                   "div#od-subtotals div.a-row"]
+                                                   "div#od-subtotals div.a-row",
+                                                   # amazon.fr digital orders render the summary rows
+                                                   # outside the containers above.
+                                                   "div.a-row.od-line-item-row"]
     FIELD_ORDER_SUBTOTALS_TAG_POPOVER_PRELOAD_SELECTOR = ".a-popover-preload"
     FIELD_ORDER_SUBTOTALS_INNER_TAG_SELECTOR = "div.a-span-last"
     FIELD_ORDER_ADDRESS_SELECTOR = ["div.displayAddressDiv", "[data-component='shippingAddress']"]
@@ -174,6 +210,31 @@ class Selectors:
                                                ".od-status-message"]
 
     #####################################
+    # CSS selectors for ShipmentTracking fields (the ship-track page)
+    #####################################
+
+    # The embedded JSON state blob that backs most headline tracking fields. The matching tag is the
+    # one whose ``data-a-state`` attribute decodes to ``{"key": "page-state"}``.
+    PAGE_STATE_SELECTOR = "script[type='a-state']"
+    FIELD_TRACKING_STATUS_TEXT_SELECTOR = [".pt-status-main-status",
+                                           ".pt-status-statuses h1"]
+    FIELD_TRACKING_PROMISE_SELECTOR = [".pt-promise-main-slot",
+                                       "h1.pt-promise-main-slot"]
+    FIELD_TRACKING_CARRIER_SELECTOR = [".pt-delivery-card-wrapper h3",
+                                       ".delivery-card h3"]
+    FIELD_TRACKING_NUMBER_SELECTOR = [".pt-delivery-card-trackingId",
+                                      ".tracking-event-trackingId-text h4"]
+    TRACKING_MILESTONE_ENTITY_SELECTOR = [".pt-status-milestones .pt-status-milestone"]
+    FIELD_TRACKING_MILESTONE_LABEL_SELECTOR = [".pt-status-milestone-label"]
+    # Each event row in the "view updated information" modal that carries a status message.
+    TRACKING_EVENT_ENTITY_SELECTOR = ["#tracking-events-container .a-row:has(> .a-column .tracking-event-message)",
+                                      "#tracking-events-container .a-row:has(.tracking-event-message)"]
+    FIELD_TRACKING_EVENT_DATE_SELECTOR = [".tracking-event-date"]
+    FIELD_TRACKING_EVENT_TIME_SELECTOR = [".tracking-event-time"]
+    FIELD_TRACKING_EVENT_MESSAGE_SELECTOR = [".tracking-event-message"]
+    FIELD_TRACKING_EVENT_LOCATION_SELECTOR = [".tracking-event-location"]
+
+    #####################################
     # CSS selectors for Recipient fields
     #####################################
 
@@ -186,6 +247,14 @@ class Selectors:
     FIELD_RECIPIENT_ADDRESS_COUNTRY_SELECTOR = "li.displayAddressCountryName"
     FIELD_RECIPIENT_ADDRESS_FALLBACK_SELECTOR = ["div:nth-child(2)",
                                                  "li:nth-child(2)"]
+    # amazon.fr renders the recipient block as a vertical list (name first, then address lines):
+    # on the order details page as <ul><li>, and on the history listing as the recipient-address
+    # popover rows (<div class="a-popover-preload"> in the page template, or the rendered
+    # <div class="a-popover-content">, each wrapping <div class="a-row"> lines). In every case the
+    # first line is the recipient name and an address line's sub-parts (street / city) are
+    # separated by <br>.
+    FIELD_RECIPIENT_ADDRESS_LINE_ITEMS_SELECTOR = ("ul.a-unordered-list li, "
+                                                   "span.a-color-base > div.a-row")
 
     #####################################
     # CSS selectors for Seller fields
@@ -200,6 +269,9 @@ class Selectors:
 
     TRANSACTION_HISTORY_FORM_SELECTOR = "form:has(input[name='ppw-widgetState'])"
     TRANSACTION_HISTORY_CONTAINER_SELECTOR = ".pmts-portal-component"
+    # Newer storefronts (e.g. amazon.fr) render the page with Next.js and embed the transaction
+    # data, including pagination state, as JSON in this script tag rather than the form above.
+    TRANSACTION_HISTORY_NEXT_DATA_SELECTOR = "script#__NEXT_DATA__"
     TRANSACTION_DATE_CONTAINERS_SELECTOR = "div.apx-transaction-date-container"
     TRANSACTIONS_CONTAINER_SELECTOR = "div"
     TRANSACTIONS_SELECTOR = "div.apx-transactions-line-item-component-container:has(*)"

@@ -80,6 +80,11 @@ Entities
     :private-members:
     :show-inheritance:
 
+.. automodule:: amazonorders.entity.shipment_tracking
+    :members:
+    :private-members:
+    :show-inheritance:
+
 .. automodule:: amazonorders.entity.transaction
     :members:
     :private-members:

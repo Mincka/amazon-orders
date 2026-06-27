@@ -35,6 +35,23 @@ class TestTransaction(UnitTestCase):
             repr(transaction), '<Transaction 2024-01-01: "Order #123-4567890-1234567, Grand Total: -12.34">'
         )
 
+    def test_order_number_from_json_digital_keeps_leading_letter(self):
+        # GIVEN a digital order whose number carries a leading "D" (e.g. Audible)
+        from_url = Transaction._order_number_from_json({
+            "orderDetailsUrl": "https://www.amazon.fr/gp/css/order-details?orderID=D01-2000001-2000001",
+            "orderDisplayString": "Commande n° D01-2000001-2000001"})
+        from_display = Transaction._order_number_from_json({
+            "orderDetailsUrl": "",
+            "orderDisplayString": "Commande n° D01-2000002-2000002"})
+        physical = Transaction._order_number_from_json({
+            "orderDetailsUrl": "https://www.amazon.fr/gp/css/summary/edit.html?orderID=403-1000001-1000001",
+            "orderDisplayString": "Commande n° 403-1000001-1000001"})
+
+        # THEN the leading letter is preserved (not stripped to "01-...")
+        self.assertEqual("D01-2000001-2000001", from_url)
+        self.assertEqual("D01-2000002-2000002", from_display)
+        self.assertEqual("403-1000001-1000001", physical)
+
     def test_parse_refund(self):
         # GIVEN
         with open(os.path.join(self.RESOURCES_DIR, "transactions", "transaction-refund-snippet.html"), "r",

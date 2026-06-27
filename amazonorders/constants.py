@@ -27,26 +27,30 @@ _BROWSER_PRESETS: Dict[str, Dict[str, Optional[str]]] = {
     },
 }
 
-#: ``Accept-Language`` values for English-locale Amazon sites, keyed by the TLD suffix that
-#: follows ``amazon.``. Looked up dynamically from the user-supplied domain; unknown TLDs keep
-#: the base ``en-US`` value. This map only governs the ``Accept-Language`` header — it is not
-#: a list of supported sites and does not affect any other authentication behavior.
+#: ``Accept-Language`` value for the French amazon.fr storefront, keyed by the TLD suffix that
+#: follows ``amazon.``. Looked up dynamically from the user-supplied domain; any other TLD keeps
+#: the base ``en-US`` value. This map only governs the ``Accept-Language`` header.
 _REGION_LANGUAGES = {
-    "ca": "en-CA,en;q=0.9,en-US;q=0.8",
-    "co.uk": "en-GB,en;q=0.9,en-US;q=0.8",
-    "com.au": "en-AU,en;q=0.9,en-US;q=0.8",
-    "in": "en-IN,en;q=0.9,en-US;q=0.8",
-    "sg": "en-SG,en;q=0.9,en-US;q=0.8",
+    "fr": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 
-#: ``CURRENCY_SYMBOL`` values for English-locale Amazon sites where the storefront actually
-#: prefixes prices with a non-``$`` symbol. amazon.com.au and amazon.ca render prices as
-#: plain ``$`` (single-currency context), so they keep the default and are intentionally
-#: omitted here. Skipped when ``AMAZON_CURRENCY_SYMBOL`` is set.
+#: ``CURRENCY_SYMBOL`` for the French amazon.fr storefront. Skipped when ``AMAZON_CURRENCY_SYMBOL``
+#: is set.
 _REGION_CURRENCIES = {
-    "co.uk": "£",
-    "in": "₹",
-    "sg": "S$",
+    "fr": "€",
+}
+
+#: Display formatting for amazon.fr currency: the symbol follows the amount, the decimal separator
+#: is a comma, and thousands are grouped with a space (e.g. ``1 234,50 €``).
+_REGION_CURRENCY_FORMATS = {
+    "fr": {"suffix": True, "decimal": ",", "thousands": " "},
+}
+
+#: ``openid.assoc_handle`` for the French amazon.fr storefront. The class default is ``usflex``;
+#: ``_apply_domain`` swaps in the regional handle below when the TLD is ``fr`` (verified against
+#: amazon.fr). Any other TLD keeps the US value.
+_REGION_ASSOC_HANDLES = {
+    "fr": "frflex",
 }
 
 
@@ -70,17 +74,17 @@ class Constants:
         config = AmazonOrdersConfig(data={"constants_class": "my_module.MyConstants"})
 
     URLs and the URL-shaped headers (``Origin``, ``Host``, ``Referer``) are derived from the active
-    Amazon domain. ``Accept-Language`` and ``CURRENCY_SYMBOL`` are adjusted for a small set of
-    English-locale TLDs (``CURRENCY_SYMBOL`` only when ``AMAZON_CURRENCY_SYMBOL`` is unset). The
-    domain is resolved in this precedence order:
+    Amazon domain. For the French ``amazon.fr`` storefront, ``Accept-Language``, ``CURRENCY_SYMBOL``,
+    the currency display format, and ``openid.assoc_handle`` are also adjusted (``CURRENCY_SYMBOL``
+    only when ``AMAZON_CURRENCY_SYMBOL`` is unset). The domain is resolved in this precedence order:
 
     1. The ``domain`` key on :class:`~amazonorders.conf.AmazonOrdersConfig`.
     2. The ``AMAZON_BASE_URL`` environment variable.
     3. The default, ``amazon.com``.
 
-    Only the English, ``.com`` site is officially supported. Other domains may work, but values like
-    ``openid.assoc_handle`` are not adjusted automatically — subclass and set ``constants_class`` to
-    override them if a non-``.com`` site requires it.
+    This fork supports the English ``.com`` site and the French ``amazon.fr`` site. Other domains may
+    work, but locale-specific values (``openid.assoc_handle``, currency, language, label parsing) are
+    not adjusted for them — subclass and set ``constants_class`` to override them if needed.
     """
 
     ##########################################################################
@@ -120,6 +124,19 @@ class Constants:
     TRANSACTION_HISTORY_ROUTE = "/cpe/yourpayments/transactions"
     TRANSACTION_HISTORY_URL = f"{BASE_URL}{TRANSACTION_HISTORY_ROUTE}"
 
+    # JSON pagination API backing the Next.js Transaction history (e.g. amazon.fr). The rendered
+    # page returns only the first page; subsequent pages are fetched from this endpoint.
+    TRANSACTION_HISTORY_IRIS_ROUTE = "/payments-portal/data/iris/live/v1/data/manage/get-transactions"
+    TRANSACTION_HISTORY_IRIS_URL = f"{BASE_URL}{TRANSACTION_HISTORY_IRIS_ROUTE}"
+
+    ##########################################################################
+    # URLs for ShipmentTracking
+    ##########################################################################
+
+    # Live courier-location endpoint returning real-time GPS and stops-remaining for a tracking ID.
+    MAP_TRACKING_ROUTE = "/progress-tracker/package/actions/map-tracking-deans-proxy"
+    MAP_TRACKING_URL = f"{BASE_URL}{MAP_TRACKING_ROUTE}"
+
     ##########################################################################
     # Headers
     ##########################################################################
@@ -146,7 +163,12 @@ class Constants:
     # Authentication
     ##########################################################################
 
-    COOKIES_SET_WHEN_AUTHENTICATED = ["x-main"]
+    # Amazon sets a persistent "x-*" identity cookie only once a session is fully
+    # authenticated: "x-main" on amazon.com and "x-acbfr"/"x-acbde"/... on the
+    # regional marketplaces (amazon.fr, amazon.de, ...). Entries are matched as
+    # cookie name *prefixes*, and a session is considered authenticated when any
+    # one of them is present, so a persisted session is recognized on any domain.
+    COOKIES_SET_WHEN_AUTHENTICATED = ["x-main", "x-acb"]
     JS_ROBOT_TEXT_REGEX = r"[.\s\S]*verify that you're not a robot[.\s\S]*Enable JavaScript[.\s\S]*"
     GOKU_PROPS_REGEX = r"window\.gokuProps\s*=\s*(\{.*?\});"
     ACIC_CHALLENGE_PATH = "/ax/aaut/verify/ap/challenge"
@@ -156,6 +178,13 @@ class Constants:
     ##########################################################################
 
     CURRENCY_SYMBOL = os.environ.get("AMAZON_CURRENCY_SYMBOL", "$")
+    #: Whether the currency symbol follows the amount (e.g. amazon.fr "12,34 €") rather than
+    #: preceding it (e.g. ".com" "$12.34"). Adjusted per domain by ``_apply_domain``.
+    CURRENCY_SYMBOL_SUFFIX = False
+    #: The decimal and thousands separators used when formatting currency for display. Adjusted per
+    #: domain by ``_apply_domain`` (amazon.fr uses a comma decimal and a space for thousands).
+    CURRENCY_DECIMAL_SEPARATOR = "."
+    CURRENCY_THOUSANDS_SEPARATOR = ","
 
     def __init__(self,
                  config: Optional["AmazonOrdersConfig"] = None) -> None:
@@ -220,11 +249,16 @@ class Constants:
         self.ORDER_DETAILS_URL = f"{base_url}/gp/your-account/order-details"
         self.ORDER_INVOICE_URL = f"{base_url}/gp/css/summary/print.html"
         self.TRANSACTION_HISTORY_URL = f"{base_url}{self.TRANSACTION_HISTORY_ROUTE}"
+        self.TRANSACTION_HISTORY_IRIS_URL = f"{base_url}{self.TRANSACTION_HISTORY_IRIS_ROUTE}"
+        self.MAP_TRACKING_URL = f"{base_url}{self.MAP_TRACKING_ROUTE}"
 
         host = urlparse(base_url).netloc.lower().split(":")[0]
         if host.startswith("www."):
             host = host[len("www."):]
         tld = host[len("amazon."):] if host.startswith("amazon.") else ""
+
+        if tld in _REGION_ASSOC_HANDLES:
+            sign_in_query_params["openid.assoc_handle"] = _REGION_ASSOC_HANDLES[tld]
 
         headers = dict(vars(self).get("BASE_HEADERS", type(self).BASE_HEADERS))
         headers["Origin"] = base_url
@@ -237,10 +271,28 @@ class Constants:
         if not os.environ.get("AMAZON_CURRENCY_SYMBOL") and tld in _REGION_CURRENCIES:
             self.CURRENCY_SYMBOL = _REGION_CURRENCIES[tld]
 
+        currency_format = _REGION_CURRENCY_FORMATS.get(tld)
+        if currency_format:
+            self.CURRENCY_SYMBOL_SUFFIX = currency_format["suffix"]
+            self.CURRENCY_DECIMAL_SEPARATOR = currency_format["decimal"]
+            self.CURRENCY_THOUSANDS_SEPARATOR = currency_format["thousands"]
+
     def format_currency(self,
                         amount: float) -> str:
-        formatted_amt = "{currency_symbol}{amount:,.2f}".format(currency_symbol=self.CURRENCY_SYMBOL,
-                                                                amount=abs(amount))
+        # Group and format with the default (".com") separators, then swap in the locale's
+        # separators so amazon.fr renders e.g. "1 234,50 €" instead of "€1,234.50".
+        number = "{:,.2f}".format(abs(amount))
+        if self.CURRENCY_THOUSANDS_SEPARATOR != "," or self.CURRENCY_DECIMAL_SEPARATOR != ".":
+            number = (number.replace(",", "\x00")
+                            .replace(".", self.CURRENCY_DECIMAL_SEPARATOR)
+                            .replace("\x00", self.CURRENCY_THOUSANDS_SEPARATOR))
+
+        if self.CURRENCY_SYMBOL_SUFFIX:
+            # A space between the amount and the symbol (French convention).
+            formatted_amt = f"{number} {self.CURRENCY_SYMBOL}"
+        else:
+            formatted_amt = f"{self.CURRENCY_SYMBOL}{number}"
+
         if round(amount, 2) < 0:
             return f"-{formatted_amt}"
         return formatted_amt

@@ -6,6 +6,7 @@ from typing import Optional
 
 from bs4 import Tag
 
+from amazonorders import util
 from amazonorders.conf import AmazonOrdersConfig
 from amazonorders.entity.parsable import Parsable
 
@@ -44,8 +45,28 @@ class Recipient(Parsable):
                 self.simple_parse(self.config.selectors.FIELD_RECIPIENT_ADDRESS_CITY_STATE_POSTAL_SELECTOR),
                 self.simple_parse(self.config.selectors.FIELD_RECIPIENT_ADDRESS_COUNTRY_SELECTOR),
             ]
-            value = "\n".join(filter(None, values))
-        else:
-            value = self.simple_parse(self.config.selectors.FIELD_RECIPIENT_ADDRESS_FALLBACK_SELECTOR)
+            return "\n".join(filter(None, values))
 
-        return value
+        # Storefronts like amazon.fr list the address as <li> items after the name, where a line's
+        # sub-parts (e.g. street / city) are separated by <br> rather than being separate elements.
+        address = self._parse_address_list_items()
+        if address:
+            return address
+
+        return self.simple_parse(self.config.selectors.FIELD_RECIPIENT_ADDRESS_FALLBACK_SELECTOR)
+
+    def _parse_address_list_items(self) -> Optional[str]:
+        items = util.select(self.parsed, self.config.selectors.FIELD_RECIPIENT_ADDRESS_LINE_ITEMS_SELECTOR)
+        if len(items) < 2:
+            return None
+
+        lines = []
+        # The first item is the recipient name; the rest are address lines. Using a "\n" separator
+        # turns <br> boundaries into separate lines.
+        for item in items[1:]:
+            for line in item.get_text("\n").splitlines():
+                line = " ".join(line.split())
+                if line:
+                    lines.append(line)
+
+        return "\n".join(lines) if lines else None

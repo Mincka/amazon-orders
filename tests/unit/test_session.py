@@ -94,6 +94,26 @@ class TestSession(UnitTestCase):
         self.assertNotEqual(old_session, self.amazon_session.session)
         self.assertEqual(1, signout_response.call_count)
 
+    def test_auth_cookies_stored_no_session(self):
+        # A session with no Amazon identity cookie is not authenticated.
+        self.assertFalse(self.amazon_session.auth_cookies_stored())
+
+    def test_auth_cookies_stored_com(self):
+        # GIVEN amazon.com sets "x-main" when authenticated
+        self.amazon_session.session.cookies.set("x-main", "bleep-bleep-bloop")
+
+        # THEN
+        self.assertTrue(self.amazon_session.auth_cookies_stored())
+
+    def test_auth_cookies_stored_regional(self):
+        # GIVEN regional marketplaces (e.g. amazon.fr) set "x-acbfr" rather than
+        # "x-main" when authenticated. The persisted session must still be
+        # recognized so subsequent commands don't re-prompt for credentials.
+        self.amazon_session.session.cookies.set("x-acbfr", "bleep-bleep-bloop")
+
+        # THEN
+        self.assertTrue(self.amazon_session.auth_cookies_stored())
+
     @responses.activate
     def test_login_claim_invalid_username(self):
         # GIVEN

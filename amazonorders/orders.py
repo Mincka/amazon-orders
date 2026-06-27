@@ -5,13 +5,15 @@ import asyncio
 import concurrent.futures
 import datetime
 import logging
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from bs4 import Tag
 
 from amazonorders import util
 from amazonorders.conf import AmazonOrdersConfig
 from amazonorders.entity.order import Order
+from amazonorders.entity.shipment import Shipment
+from amazonorders.entity.shipment_tracking import ShipmentTracking
 from amazonorders.exception import AmazonOrdersError, AmazonOrdersNotFoundError
 from amazonorders.session import AmazonSession
 
@@ -98,6 +100,60 @@ class AmazonOrders:
 
         return invoice_response
 
+    def get_tracking(self,
+                     shipment: Shipment) -> ShipmentTracking:
+        """
+        Get the live tracking details for a given Shipment by fetching and parsing its parcel-tracking
+        page (the ``ship-track`` page linked from
+        :attr:`~amazonorders.entity.shipment.Shipment.tracking_link`).
+
+        :param shipment: The Shipment to track. Its
+            :attr:`~amazonorders.entity.shipment.Shipment.tracking_link` must be populated.
+        :return: The parsed tracking details.
+        """
+        if not self.amazon_session.is_authenticated:
+            raise AmazonOrdersError("Call AmazonSession.login() to authenticate first.")
+
+        if not shipment.tracking_link:
+            raise AmazonOrdersError("This Shipment has no tracking_link to fetch tracking details from.")
+
+        tracking_response = self.amazon_session.get(shipment.tracking_link)
+        self.amazon_session.check_response(tracking_response)
+
+        return self.config.shipment_tracking_cls(tracking_response.parsed, self.config)
+
+    def get_tracking_location(self,
+                              tracking: ShipmentTracking) -> Dict[str, Any]:
+        """
+        Look up the courier's live location for a tracked Shipment, returning the raw JSON payload from
+        Amazon's map-tracking endpoint (which includes the courier's current GPS coordinates, the number
+        of stops remaining, and the tracking object state).
+
+        This is an opt-in, real-time call. It requires a :class:`~amazonorders.entity.shipment_tracking.\
+ShipmentTracking` that was freshly fetched via :func:`get_tracking`, since both the
+        :attr:`~amazonorders.entity.shipment_tracking.ShipmentTracking.tracking_id` and the short-lived
+        :attr:`~amazonorders.entity.shipment_tracking.ShipmentTracking.csrf_token` it sends come from the
+        tracking page. The payload shape is dictated by Amazon and is returned unmodified.
+
+        :param tracking: The tracking details to look up the live location for.
+        :return: The raw JSON response (e.g. ``packageLocationDetails`` with ``geoLocation`` and
+            ``stopsRemaining``).
+        """
+        if not self.amazon_session.is_authenticated:
+            raise AmazonOrdersError("Call AmazonSession.login() to authenticate first.")
+
+        if not tracking.tracking_id or not tracking.csrf_token:
+            raise AmazonOrdersError("Tracking details are missing a tracking_id or csrf_token; re-fetch them "
+                                    "with get_tracking() before looking up the live location.")
+
+        location_response = self.amazon_session.post(
+            self.config.constants.MAP_TRACKING_URL,
+            data={"trackingId": tracking.tracking_id, "csrfToken": tracking.csrf_token},
+            headers={"X-Requested-With": "XMLHttpRequest"})
+        self.amazon_session.check_response(location_response)
+
+        return location_response.response.json()  # type: ignore[no-any-return]
+
     def get_order_history(self,
                           year: Optional[int] = None,
                           start_index: Optional[int] = None,
@@ -156,6 +212,36 @@ class AmazonOrders:
         current_index = int(start_index) if start_index else 0
 
         return asyncio.run(self._build_orders_async(next_page, keep_paging, full_details, current_index))
+
+    def get_order_history_years(self) -> List[int]:
+        """
+        Get the list of years for which this account has Order history, newest first, as enumerated by
+        the time-period filter dropdown on the Order history page. Useful for exporting a full history
+        across every available year (e.g. by calling :func:`get_order_history` for each returned year).
+
+        :return: The available history years, in descending order.
+        """
+        if not self.amazon_session.is_authenticated:
+            raise AmazonOrdersError("Call AmazonSession.login() to authenticate first.")
+
+        landing_url = (
+            "{url}?{query_param}=year-{year}"
+        ).format(
+            url=self.config.constants.ORDER_HISTORY_URL,
+            query_param=self.config.constants.HISTORY_FILTER_QUERY_PARAM,
+            year=datetime.date.today().year
+        )
+        page_response = self.amazon_session.get(landing_url)
+        self.amazon_session.check_response(page_response)
+
+        years = set()
+        for option in util.select(page_response.parsed,
+                                  self.config.selectors.ORDER_HISTORY_TIME_FILTER_SELECTOR):
+            value = str(option.get("value", ""))
+            if value.startswith("year-") and value[5:].isdigit():
+                years.add(int(value[5:]))
+
+        return sorted(years, reverse=True)
 
     async def _build_orders_async(self,
                                   next_page: Optional[str],

@@ -73,7 +73,10 @@ order_class: amazonorders.entity.order.Order
 output_dir: {output_dir}
 selectors_class: amazonorders.selectors.Selectors
 shipment_class: amazonorders.entity.shipment.Shipment
+shipment_tracking_class: amazonorders.entity.shipment_tracking.ShipmentTracking
 thread_pool_size: {thread_pool_size}
+tracking_event_class: amazonorders.entity.shipment_tracking.TrackingEvent
+tracking_milestone_class: amazonorders.entity.shipment_tracking.TrackingMilestone
 warn_on_missing_required_field: false
 """
                              .format(connection_pool_size=thread_pool_size * 2,

@@ -55,6 +55,9 @@ class AmazonOrdersConfig:
             "selectors_class": "amazonorders.selectors.Selectors",
             "order_class": "amazonorders.entity.order.Order",
             "shipment_class": "amazonorders.entity.shipment.Shipment",
+            "shipment_tracking_class": "amazonorders.entity.shipment_tracking.ShipmentTracking",
+            "tracking_event_class": "amazonorders.entity.shipment_tracking.TrackingEvent",
+            "tracking_milestone_class": "amazonorders.entity.shipment_tracking.TrackingMilestone",
             "item_class": "amazonorders.entity.item.Item",
             "bs4_parser": "html.parser",
             "auth_forms_classes": [],
@@ -98,12 +101,20 @@ class AmazonOrdersConfig:
         selectors_class_split = self.selectors_class.split(".")
         order_class_split = self.order_class.split(".")
         shipment_class_split = self.shipment_class.split(".")
+        shipment_tracking_class_split = self.shipment_tracking_class.split(".")
+        tracking_event_class_split = self.tracking_event_class.split(".")
+        tracking_milestone_class_split = self.tracking_milestone_class.split(".")
         item_class_split = self.item_class.split(".")
 
         self.constants = self._instantiate_constants()
         self.selectors = util.load_class(selectors_class_split[:-1], selectors_class_split[-1])()
         self.order_cls = util.load_class(order_class_split[:-1], order_class_split[-1])
         self.shipment_cls = util.load_class(shipment_class_split[:-1], shipment_class_split[-1])
+        self.shipment_tracking_cls = util.load_class(shipment_tracking_class_split[:-1],
+                                                     shipment_tracking_class_split[-1])
+        self.tracking_event_cls = util.load_class(tracking_event_class_split[:-1], tracking_event_class_split[-1])
+        self.tracking_milestone_cls = util.load_class(tracking_milestone_class_split[:-1],
+                                                      tracking_milestone_class_split[-1])
         self.item_cls = util.load_class(item_class_split[:-1], item_class_split[-1])
 
     def _validate_bs4_parser(self) -> None:
@@ -155,12 +166,20 @@ class AmazonOrdersConfig:
         selectors_class_split = self.selectors_class.split(".")
         order_class_split = self.order_class.split(".")
         shipment_class_split = self.shipment_class.split(".")
+        shipment_tracking_class_split = self.shipment_tracking_class.split(".")
+        tracking_event_class_split = self.tracking_event_class.split(".")
+        tracking_milestone_class_split = self.tracking_milestone_class.split(".")
         item_class_split = self.item_class.split(".")
 
         self.constants = self._instantiate_constants()
         self.selectors = util.load_class(selectors_class_split[:-1], selectors_class_split[-1])()
         self.order_cls = util.load_class(order_class_split[:-1], order_class_split[-1])
         self.shipment_cls = util.load_class(shipment_class_split[:-1], shipment_class_split[-1])
+        self.shipment_tracking_cls = util.load_class(shipment_tracking_class_split[:-1],
+                                                     shipment_tracking_class_split[-1])
+        self.tracking_event_cls = util.load_class(tracking_event_class_split[:-1], tracking_event_class_split[-1])
+        self.tracking_milestone_cls = util.load_class(tracking_milestone_class_split[:-1],
+                                                      tracking_milestone_class_split[-1])
         self.item_cls = util.load_class(item_class_split[:-1], item_class_split[-1])
 
     def update_config(self,

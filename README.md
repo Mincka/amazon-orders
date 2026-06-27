@@ -9,10 +9,20 @@
 
 `amazon-orders` is an unofficial library that provides a Python API (and CLI) for Amazon order history, line items, and transactions.
 
-Only the English, `.com` version of Amazon is officially supported. Other Amazon domains can be
-targeted by passing `domain` to [`AmazonSession`](https://amazon-orders.readthedocs.io/api.html#amazonorders.session.AmazonSession)
-(or `--domain` on the CLI), and other English-based sites may work by chance — see
+This fork supports the English `.com` version of Amazon and the French `amazon.fr` version. Target
+amazon.fr by passing `domain="amazon.fr"` to [`AmazonSession`](https://amazon-orders.readthedocs.io/api.html#amazonorders.session.AmazonSession)
+(or `--domain amazon.fr` on the CLI); French dates, currency (parsing and `1 234,50 €` display),
+order-summary labels, and authentication are handled. Other Amazon domains can be targeted with
+`domain` too, but are not locale-aware — see
 [Known Limitations](https://amazon-orders.readthedocs.io/index.html#known-limitations) for details.
+
+For a full export of an account's entire history to CSV:
+
+```sh
+amazon-orders --format csv history --all-years --full-details > orders.csv
+# or one row per item (keyed by ASIN):
+amazon-orders --format csv --csv-level item history --all-years --full-details > items.csv
+```
 
 > **Note:** This package works by parsing data from Amazon's consumer-facing website. A periodic build validates
 > functionality to ensure its stability, but as Amazon provides no official API to use, older versions of this

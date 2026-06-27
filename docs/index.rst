@@ -25,9 +25,11 @@ Amazon Orders - A Python library (and CLI) for Amazon order history, line items,
 
 ``amazon-orders`` is an unofficial library that provides a Python API (and CLI) for Amazon order history, line items, and transactions.
 
-Only the English, ``.com`` version of Amazon is officially supported. Other Amazon domains can be targeted by passing
-``domain`` to :class:`~amazonorders.session.AmazonSession` (or ``--domain`` on the CLI), and other English-based sites
-may work by chance -- see :ref:`Known Limitations <known-limitations>` for details.
+This fork supports the English ``.com`` version of Amazon and the French ``amazon.fr`` version. Target amazon.fr by
+passing ``domain="amazon.fr"`` to :class:`~amazonorders.session.AmazonSession` (or ``--domain amazon.fr`` on the CLI);
+French dates, currency (parsing and ``1 234,50 €`` display), order-summary labels, and authentication are handled.
+Other Amazon domains can be targeted with ``domain`` too, but are not locale-aware -- see
+:ref:`Known Limitations <known-limitations>` for details.
 
 .. note::
 
@@ -96,6 +98,9 @@ You can also run any command available to the main Python interface from the com
     amazon-orders history --year 2023
     amazon-orders history --last-30-days
     amazon-orders history --last-3-months
+    amazon-orders order 123-4567890-1234567
+    amazon-orders track 123-4567890-1234567
+    amazon-orders track 123-4567890-1234567 --location
 
 Automating Authentication
 -------------------------
@@ -141,15 +146,16 @@ See :ref:`Login Challenges <login-challenges>` for details.
 Known Limitations
 -----------------
 
-- Non-English, non-``.com`` versions of Amazon are unsupported
+- Only the English ``.com`` and French ``amazon.fr`` versions of Amazon are supported
     - Pass ``domain`` to :class:`~amazonorders.session.AmazonSession` (or set ``domain`` in
       :class:`~amazonorders.conf.AmazonOrdersConfig`, or pass ``--domain`` on the CLI) to point at another
-      Amazon site. URLs and the URL-shaped headers (``Origin``, ``Host``, ``Referer``) are rewritten from
-      the domain, and ``Accept-Language`` is adjusted for a small set of English-locale TLDs, so other
-      English-based versions of Amazon (e.g. ``amazon.ca``) may work by chance. Other values such as the
-      OpenID ``assoc_handle`` are not adjusted — subclass :class:`~amazonorders.constants.Constants` and
-      set ``constants_class`` to override them if a particular site requires it. The ``AMAZON_BASE_URL``
-      environment variable continues to work as a fallback.
+      Amazon site. For ``amazon.fr``, the OpenID ``assoc_handle``, ``Accept-Language``, currency symbol
+      and display format, French dates, and order-summary label parsing are all handled. For any other
+      domain, URLs and the URL-shaped headers (``Origin``, ``Host``, ``Referer``) are still rewritten from
+      the domain, but no locale-specific values are adjusted — subclass
+      :class:`~amazonorders.constants.Constants` and set ``constants_class`` to override them if a
+      particular site requires it. The ``AMAZON_BASE_URL`` environment variable continues to work as a
+      fallback.
     - We do not run nightly regressions against non-``.com`` versions of the site, and as such do not say
       they are officially supported. If you fork the repo, point the ``integration.yml`` workflow at a
       different domain with your own credentials, please `contact us <mailto:contact@alexlaird.com>`_ and

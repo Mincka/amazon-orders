@@ -4,16 +4,54 @@ __license__ = "MIT"
 import logging
 import re
 from datetime import date
-from typing import Any, Callable, Dict, Optional, Type, Union
+from typing import Any, Callable, Dict, List, Optional, Type, Union
 
 from bs4 import Tag
 from dateutil import parser
+
+#: Non-English month names normalized to English so dateutil (English-only) can
+#: parse localized order dates. Currently covers French (amazon.fr); extend per
+#: locale as needed. Accented and unaccented spellings are both included.
+_NON_EN_MONTHS = {
+    "janvier": "January", "février": "February", "fevrier": "February",
+    "mars": "March", "avril": "April", "mai": "May", "juin": "June",
+    "juillet": "July", "août": "August", "aout": "August",
+    "septembre": "September", "octobre": "October", "novembre": "November",
+    "décembre": "December", "decembre": "December",
+}
+_NON_EN_MONTH_RE = re.compile(
+    r"\b(" + "|".join(sorted((re.escape(k) for k in _NON_EN_MONTHS), key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _localize_month_names(value: str) -> str:
+    return _NON_EN_MONTH_RE.sub(lambda m: _NON_EN_MONTHS[m.group(0).lower()], value)
 
 from amazonorders import util
 from amazonorders.conf import AmazonOrdersConfig
 from amazonorders.exception import AmazonOrdersEntityError, AmazonOrdersError
 
 logger = logging.getLogger(__name__)
+
+
+def _to_serializable(value: Any) -> Any:
+    """
+    Recursively convert a value into a JSON-serializable primitive. Nested :class:`Parsable`
+    entities are converted via their ``to_dict()``, ``date``/``datetime`` values to ISO 8601
+    strings, and collections are converted element-wise.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Parsable):
+        return value.to_dict()
+    if isinstance(value, (list, tuple, set)):
+        return [_to_serializable(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _to_serializable(v) for k, v in value.items()}
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
 
 
 class Parsable:
@@ -34,6 +72,21 @@ class Parsable:
         state = self.__dict__.copy()
         state.pop("parsed")
         return state
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Serialize this entity to a JSON-serializable ``dict``, recursively converting nested
+        entities, ``date``/``datetime`` values (to ISO 8601 strings), and collections. The
+        ``parsed`` HTML, the ``config``, and private attributes are excluded.
+
+        :return: A JSON-serializable representation of this entity.
+        """
+        result: Dict[str, Any] = {}
+        for key, value in self.__dict__.items():
+            if key in ("parsed", "config") or key.startswith("_"):
+                continue
+            result[key] = _to_serializable(value)
+        return result
 
     def safe_parse(self,
                    parse_function: Callable[..., Any],
@@ -66,9 +119,9 @@ class Parsable:
     def simple_parse(self,
                      selector: Union[str, list],
                      attr_name: Optional[str] = None,
-                     text_contains: Optional[str] = None,
+                     text_contains: Optional[Union[str, List[str]]] = None,
                      required: bool = False,
-                     prefix_split: Optional[str] = None,
+                     prefix_split: Optional[Union[str, List[str]]] = None,
                      wrap_tag: Optional[Type] = None,
                      parse_date: bool = False,
                      prefix_split_fuzzy: bool = False,
@@ -113,17 +166,21 @@ class Parsable:
 
                         return value
                     else:
-                        if text_contains and text_contains not in tag.text:
-                            continue
+                        if text_contains:
+                            text_options = [text_contains] if isinstance(text_contains, str) else text_contains
+                            if not any(option in tag.text for option in text_options):
+                                continue
 
                         if prefix_split:
-                            if prefix_split not in tag.text:
+                            prefix_options = [prefix_split] if isinstance(prefix_split, str) else prefix_split
+                            matched_prefix = next((p for p in prefix_options if p in tag.text), None)
+                            if matched_prefix is None:
                                 if prefix_split_fuzzy:
                                     value = tag.text.strip()
                                 else:
                                     continue
                             else:
-                                value = tag.text.strip().split(prefix_split)[1]
+                                value = tag.text.strip().split(matched_prefix)[1]
                         else:
                             value = tag.text
 
@@ -143,8 +200,8 @@ class Parsable:
 
                         if parse_date and isinstance(value, str):
                             try:
-                                value = parser.parse(value, fuzzy=True).date()
-                            except ValueError:
+                                value = parser.parse(_localize_month_names(value), fuzzy=True).date()
+                            except (ValueError, OverflowError):
                                 value = None
                     break
             if value:
@@ -208,7 +265,18 @@ class Parsable:
         if value.startswith("(") and value.endswith(")"):
             value = "-" + value[1:-1]
 
-        value = re.sub("[a-zA-Z$£€₹,]+", "", value)
+        value = re.sub("[a-zA-Z$£€₹]+", "", value)
+        # Drop thousands spacing (regular space, nbsp, narrow nbsp) used by the French amazon.fr site.
+        value = value.replace("\xa0", "").replace("\u202f", "").replace(" ", "")
+        # Decimal separator = the last '.' or ',' followed by 1-2 trailing digits (cents);
+        # any other separators are thousands grouping. Handles US 1,234.56, FR 1\u00a0234,56
+        # and DE 1.234,56 uniformly without needing the storefront locale.
+        dec_match = re.search(r"[.,](\d{1,2})$", value)
+        if dec_match:
+            dec_pos = dec_match.start()
+            value = re.sub(r"[.,]", "", value[:dec_pos]) + "." + value[dec_pos + 1:]
+        else:
+            value = re.sub(r"[.,]", "", value)
         currency = util.to_type(value)
 
         if isinstance(currency, str):

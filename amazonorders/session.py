@@ -188,9 +188,11 @@ class AmazonSession:
         :param kwargs: Remaining ``kwargs`` will be passed to :func:`requests.request`.
         :return: The response from the executed request.
         """
-        if "headers" not in kwargs:
-            kwargs["headers"] = {}
-        kwargs["headers"].update(self.config.constants.BASE_HEADERS)
+        # BASE_HEADERS provide defaults; any headers passed by the caller take precedence so that,
+        # e.g., XHR/fetch endpoints can override the navigation-oriented Sec-Fetch-* defaults.
+        headers = dict(self.config.constants.BASE_HEADERS)
+        headers.update(kwargs.get("headers") or {})
+        kwargs["headers"] = headers
 
         url_to_log = url
         if self.debug:
@@ -251,10 +253,11 @@ class AmazonSession:
 
     def auth_cookies_stored(self) -> bool:
         cookies = dict_from_cookiejar(self.session.cookies)
-        for cookie in self.config.constants.COOKIES_SET_WHEN_AUTHENTICATED:
-            if cookie not in cookies:
-                return False
-        return True
+        return any(
+            name.startswith(prefix)
+            for prefix in self.config.constants.COOKIES_SET_WHEN_AUTHENTICATED
+            for name in cookies
+        )
 
     def login(self) -> None:
         """
@@ -325,8 +328,11 @@ class AmazonSession:
         # Ensure authentication cookies are unset, since we can get inconsistent persistence behavior otherwise
         with cookies_file_lock:
             cookies = dict_from_cookiejar(self.session.cookies)
-            for cookie in self.config.constants.COOKIES_SET_WHEN_AUTHENTICATED:
-                cookies.pop(cookie, None)
+            cookies = {
+                name: value for name, value in cookies.items()
+                if not any(name.startswith(prefix)
+                           for prefix in self.config.constants.COOKIES_SET_WHEN_AUTHENTICATED)
+            }
             with open(self.config.cookie_jar_path, "w") as f:
                 f.write(json.dumps(cookies))
 

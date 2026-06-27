@@ -3,12 +3,15 @@
 __copyright__ = "Copyright (c) 2024-2025 Alex Laird"
 __license__ = "MIT"
 
+import csv
 import datetime
+import io
+import json
 import logging
 import os
 import platform
 import time
-from typing import Any, Optional
+from typing import Any, Iterable, List, Optional
 
 import click
 from click.core import Context
@@ -16,6 +19,7 @@ from click.core import Context
 from amazonorders import __version__, util
 from amazonorders.conf import AmazonOrdersConfig
 from amazonorders.entity.order import Order
+from amazonorders.entity.shipment_tracking import ShipmentTracking
 from amazonorders.entity.transaction import Transaction
 from amazonorders.exception import AmazonOrdersError, AmazonOrdersAuthError, AmazonOrdersAuthRedirectError
 from amazonorders.orders import AmazonOrders
@@ -62,6 +66,16 @@ class IOClick(IODefault):
 @click.option("--domain",
               help="The Amazon domain to target (e.g. amazon.com, amazon.co.uk, amazon.com.au). "
                    "Defaults to amazon.com.")
+@click.option("--format", "output_format", type=click.Choice(["text", "json", "csv"]), default="text",
+              show_default=True,
+              help="Output format. \"json\" and \"csv\" emit machine-readable output to stdout (and "
+                   "suppress the banner and progress messages) for piping into other tools or "
+                   "spreadsheets.")
+@click.option("--csv-level", "csv_level", type=click.Choice(["order", "item"]), default="order",
+              show_default=True,
+              help="When --format is csv, emit either one row per Order (with all Items joined into a "
+                   "single cell, separated by \";\") or one row per Item (keyed by the Item's ASIN). "
+                   "Only applies to the history and order commands.")
 @click.pass_context
 def amazon_orders_cli(ctx: Context,
                       **kwargs: Any) -> None:
@@ -72,11 +86,12 @@ def amazon_orders_cli(ctx: Context,
     to ensure its stability, but as Amazon provides no official API to use, this package may break at any time. Check
     for updates regularly to ensure you always have the latest stable release.
 
-    This package only officially supports the English, .com version of Amazon.
+    This fork supports the English .com version of Amazon and the French amazon.fr version
+    (target it with --domain amazon.fr).
 
     Documentation can be found at https://amazon-orders.readthedocs.io.
     """
-    if ctx.invoked_subcommand != "version":
+    if ctx.invoked_subcommand != "version" and kwargs.get("output_format") not in ("json", "csv"):
         _print_banner()
 
     ctx.ensure_object(dict)
@@ -119,6 +134,10 @@ def amazon_orders_cli(ctx: Context,
               help="Get Order history for the last 30 days.")
 @click.option("--last-3-months", "last_3_months", is_flag=True, default=False,
               help="Get Order history for the past 3 months.")
+@click.option("--all-years", "all_years", is_flag=True, default=False,
+              help="Get Order history for every year the account has, newest first (the years are "
+                   "discovered from Amazon's time-period filter). Use with --full-details and "
+                   "--format csv/json for a complete export. Cannot be combined with a time filter.")
 @click.option("--start-index",
               help="The index of the Order from which to start fetching in the history.")
 @click.option("--single-page", is_flag=True, default=False,
@@ -139,55 +158,79 @@ def history(ctx: Context,
         year = kwargs["year"]
         last_30_days = kwargs["last_30_days"]
         last_3_months = kwargs["last_3_months"]
+        all_years = kwargs["all_years"]
         start_index = kwargs["start_index"]
         single_page = kwargs["single_page"]
         full_details = kwargs["full_details"]
 
-        exclusive_flags = [year, last_3_months, last_30_days]
-        if not all(not item for item in exclusive_flags) and sum(exclusive_flags) == 1:
+        if all_years and (year or last_30_days or last_3_months):
+            ctx.fail("--all-years cannot be combined with --year, --last-30-days, or --last-3-months.")
+
+        exclusive_flags = [bool(year), bool(last_3_months), bool(last_30_days)]
+        if sum(exclusive_flags) > 1:
             ctx.fail("Only one of --last-30-days, --last-3-months, or --year may be used at a time.")
 
-        # Determine time filter
-        time_filter = None
-        if last_30_days:
-            time_filter = "last30"
-            filter_description = "last 30 days"
-        elif last_3_months:
-            time_filter = "months-3"
-            filter_description = "past 3 months"
-        else:
-            if year is None:
-                year = datetime.date.today().year
-            filter_description = str(year)
-
-        optional_start_index = f", startIndex={start_index}, one page" if single_page else ", all pages"
-        optional_full_details = ", with full details" if full_details else ""
-        click.echo("""-----------------------------------------------------------------------
-Order History for {filter_description}{optional_start_index}{optional_full_details}
------------------------------------------------------------------------\n"""
-                   .format(filter_description=filter_description,
-                           optional_start_index=optional_start_index,
-                           optional_full_details=optional_full_details))
-        click.echo("Info: Fetching Order history, this might take a minute ...")
+        output_format = ctx.obj.get("output_format", "text")
+        csv_level = ctx.obj.get("csv_level", "order")
 
         config = ctx.obj["conf"]
         amazon_orders = AmazonOrders(amazon_session,
                                      config=config)
 
+        # Determine the set of (year, time_filter) fetches to perform
+        if all_years:
+            years = amazon_orders.get_order_history_years()
+            fetch_specs = [(y, None) for y in years]
+            filter_description = f"all years ({years[-1]}-{years[0]})" if years else "all years"
+        elif last_30_days:
+            fetch_specs = [(None, "last30")]
+            filter_description = "last 30 days"
+        elif last_3_months:
+            fetch_specs = [(None, "months-3")]
+            filter_description = "past 3 months"
+        else:
+            if year is None:
+                year = datetime.date.today().year
+            fetch_specs = [(year, None)]
+            filter_description = str(year)
+
+        if output_format not in ("json", "csv"):
+            optional_start_index = f", startIndex={start_index}, one page" if single_page else ", all pages"
+            optional_full_details = ", with full details" if full_details else ""
+            click.echo("""-----------------------------------------------------------------------
+Order History for {filter_description}{optional_start_index}{optional_full_details}
+-----------------------------------------------------------------------\n"""
+                       .format(filter_description=filter_description,
+                               optional_start_index=optional_start_index,
+                               optional_full_details=optional_full_details))
+            click.echo("Info: Fetching Order history, this might take a minute ...")
+
         start_time = time.time()
         total = 0
-        for o in amazon_orders.get_order_history(year=year,
-                                                 start_index=start_index,
-                                                 full_details=full_details,
-                                                 keep_paging=not single_page,
-                                                 time_filter=time_filter):
-            click.echo(f"{_order_output(o, config)}\n")
-            total += 1
+        collected = []
+        for spec_year, spec_filter in fetch_specs:
+            if all_years and output_format not in ("json", "csv"):
+                click.echo(f"Info: Fetching {spec_year} ...")
+            for o in amazon_orders.get_order_history(year=spec_year,
+                                                     start_index=None if all_years else start_index,
+                                                     full_details=full_details,
+                                                     keep_paging=not single_page,
+                                                     time_filter=spec_filter):
+                if output_format in ("json", "csv"):
+                    collected.append(o)
+                else:
+                    click.echo(f"{_order_output(o, config)}\n")
+                total += 1
         end_time = time.time()
 
-        click.echo(
-            "... {total} Orders parsed in {time} seconds.\n".format(total=total,
-                                                                    time=int(end_time - start_time)))
+        if output_format == "json":
+            click.echo(json.dumps([o.to_dict() for o in collected], indent=2, ensure_ascii=False))
+        elif output_format == "csv":
+            click.echo(_orders_to_csv(collected, csv_level), nl=False)
+        else:
+            click.echo(
+                "... {total} Orders parsed in {time} seconds.\n".format(total=total,
+                                                                        time=int(end_time - start_time)))
     except AmazonOrdersAuthRedirectError:
         _prompt_to_reauth_flow()
     except AmazonOrdersError as e:
@@ -214,7 +257,72 @@ def order(ctx: Context,
 
         o = amazon_orders.get_order(order_id)
 
-        click.echo(f"{_order_output(o, config)}\n")
+        output_format = ctx.obj.get("output_format", "text")
+        if output_format == "json":
+            click.echo(json.dumps(o.to_dict(), indent=2, ensure_ascii=False))
+        elif output_format == "csv":
+            click.echo(_orders_to_csv([o], ctx.obj.get("csv_level", "order")), nl=False)
+        else:
+            click.echo(f"{_order_output(o, config)}\n")
+    except AmazonOrdersAuthRedirectError:
+        _prompt_to_reauth_flow()
+    except AmazonOrdersError as e:
+        logger.debug("An error occurred.", exc_info=True)
+        ctx.fail(str(e))
+
+
+@amazon_orders_cli.command()
+@click.pass_context
+@click.argument("order_id")
+@click.option("--location", is_flag=True, default=False,
+              help="Also perform a live courier-location lookup (current GPS and stops remaining) for each "
+                   "tracked Shipment. This makes an additional real-time request per Shipment.")
+def track(ctx: Context,
+          order_id: str,
+          location: bool) -> None:
+    """
+    Get live parcel-tracking details for each Shipment in a given Amazon Order ID.
+    """
+    amazon_session = ctx.obj["amazon_session"]
+
+    try:
+        _authenticate(amazon_session)
+
+        config = ctx.obj["conf"]
+        amazon_orders = AmazonOrders(amazon_session,
+                                     config=config)
+
+        o = amazon_orders.get_order(order_id)
+
+        output_format = ctx.obj.get("output_format", "text")
+
+        trackings = []
+        tracking_objects = []
+        for shipment in o.shipments:
+            if not shipment.tracking_link:
+                continue
+
+            tracking = amazon_orders.get_tracking(shipment)
+            live_location = amazon_orders.get_tracking_location(tracking) if location else None
+
+            if output_format == "json":
+                entry = tracking.to_dict()
+                if location:
+                    entry["live_location"] = live_location
+                trackings.append(entry)
+            elif output_format == "csv":
+                tracking_objects.append(tracking)
+            else:
+                click.echo(f"{_tracking_output(tracking, config)}\n")
+                if location:
+                    click.echo(f"  Live Location: {live_location}\n")
+
+        if output_format == "json":
+            click.echo(json.dumps(trackings, indent=2, ensure_ascii=False))
+        elif output_format == "csv":
+            click.echo(_trackings_to_csv(tracking_objects), nl=False)
+        elif not trackings:
+            click.echo("Info: No Shipments with tracking were found for this Order.\n")
     except AmazonOrdersAuthRedirectError:
         _prompt_to_reauth_flow()
     except AmazonOrdersError as e:
@@ -236,13 +344,15 @@ def transactions(ctx: Context, **kwargs: Any):
         _authenticate(amazon_session)
 
         days = kwargs["days"]
+        output_format = ctx.obj.get("output_format", "text")
 
-        click.echo(
-            """-----------------------------------------------------------------------
+        if output_format not in ("json", "csv"):
+            click.echo(
+                """-----------------------------------------------------------------------
 Transaction History for {days} days
 -----------------------------------------------------------------------\n""".format(days=days)
-        )
-        click.echo("Info: Fetching Transaction history, this might take a minute ...")
+            )
+            click.echo("Info: Fetching Transaction history, this might take a minute ...")
 
         config = ctx.obj["conf"]
         amazon_transactions = AmazonTransactions(amazon_session,
@@ -250,14 +360,23 @@ Transaction History for {days} days
 
         start_time = time.time()
         total = 0
+        collected = []
         for t in amazon_transactions.get_transactions(days=days):
-            click.echo(f"{_transaction_output(t, config)}\n")
+            if output_format in ("json", "csv"):
+                collected.append(t)
+            else:
+                click.echo(f"{_transaction_output(t, config)}\n")
             total += 1
         end_time = time.time()
 
-        click.echo(
-            "... {total} Transactions parsed in {time} seconds.\n".format(total=total,
-                                                                          time=int(end_time - start_time)))
+        if output_format == "json":
+            click.echo(json.dumps([t.to_dict() for t in collected], indent=2, ensure_ascii=False))
+        elif output_format == "csv":
+            click.echo(_transactions_to_csv(collected), nl=False)
+        else:
+            click.echo(
+                "... {total} Transactions parsed in {time} seconds.\n".format(total=total,
+                                                                              time=int(end_time - start_time)))
     except AmazonOrdersAuthRedirectError:
         _prompt_to_reauth_flow()
     except AmazonOrdersError as e:
@@ -414,15 +533,207 @@ Order #{order_number}
     return order_str
 
 
+def _tracking_output(t: ShipmentTracking,
+                     config: AmazonOrdersConfig) -> str:
+    tracking_str = """-----------------------------------------------------------------------
+Tracking #{tracking_id}
+-----------------------------------------------------------------------""".format(tracking_id=t.tracking_id)
+
+    if t.status:
+        tracking_str += f"\n  Status: {t.status}"
+    if t.status_text:
+        tracking_str += f"\n  Status Text: {t.status_text}"
+    if t.delivery_promise:
+        tracking_str += f"\n  Delivery Promise: {t.delivery_promise}"
+    if t.stops_remaining_message:
+        tracking_str += f"\n  Stops Remaining: {t.stops_remaining_message}"
+    if t.percent_complete is not None:
+        tracking_str += f"\n  Percent Complete: {t.percent_complete}"
+    if t.carrier:
+        tracking_str += f"\n  Carrier: {t.carrier}"
+    if t.last_reached_milestone:
+        tracking_str += f"\n  Last Reached Milestone: {t.last_reached_milestone}"
+    if t.events:
+        tracking_str += "\n  Events:"
+        for e in t.events:
+            location = f" ({e.location})" if e.location else ""
+            tracking_str += f"\n    - {e.event_date or ''} {e.time or ''} {e.status}{location}".rstrip()
+
+    tracking_str += "\n-----------------------------------------------------------------------"
+
+    return tracking_str
+
+
 def _transaction_output(t: Transaction,
                         config: AmazonOrdersConfig) -> str:
     transaction_str = f"Transaction: {t.completed_date}"
     transaction_str += f"\n  Order #{t.order_number}"
-    if t.grand_total:
-        transaction_str += f"\n  Grand Total: {config.constants.format_currency(t.grand_total)}"
+    if t.grand_total is not None:
+        label = "Refund" if t.is_refund else "Grand Total"
+        transaction_str += f"\n  {label}: {config.constants.format_currency(t.grand_total)}"
+    if t.payment_method:
+        transaction_str += f"\n  Payment Method: {t.payment_method}"
+    if t.seller:
+        transaction_str += f"\n  Seller: {t.seller}"
     transaction_str += f"\n  Order Details Link: {t.order_details_link}"
 
     return transaction_str
+
+
+#: Columns emitted for the order-level CSV (one row per Order; all Items collapsed into the
+#: ``items`` cell, separated by ";").
+ORDER_CSV_FIELDS = [
+    "index", "order_number", "order_placed_date", "cancelled",
+    "grand_total", "grand_total_ttc", "subtotal", "shipping_total", "free_shipping",
+    "total_before_tax", "estimated_tax", "gift_card", "gift_wrap", "import_fees_deposit",
+    "promotion_applied", "coupon_savings", "reward_points", "subscription_discount",
+    "multibuy_discount", "amazon_discount", "refund_total",
+    "payment_method", "payment_method_last_4",
+    "recipient_name", "recipient_address",
+    "item_count", "items", "order_details_link",
+]
+#: Columns emitted for the item-level CSV (one row per Item, keyed by ASIN, with parent-Order context).
+ITEM_CSV_FIELDS = [
+    "asin", "title", "quantity", "price", "condition", "seller",
+    "return_status", "return_eligible_date", "link", "image_link",
+    "order_number", "order_placed_date", "order_grand_total",
+]
+TRANSACTION_CSV_FIELDS = [
+    "completed_date", "order_number", "grand_total", "is_refund",
+    "payment_method", "seller", "order_details_link",
+]
+TRACKING_CSV_FIELDS = [
+    "order_id", "tracking_id", "status", "status_text", "delivery_promise",
+    "carrier", "last_reached_milestone", "percent_complete", "stops_remaining_message", "events",
+]
+
+
+def _csv_clean(value: Any) -> Any:
+    """Normalize a value for a single CSV cell: ``None`` becomes empty, dates become ISO 8601, and
+    whitespace (including embedded newlines, e.g. a multi-line recipient address) is collapsed."""
+    if value is None:
+        return ""
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    if isinstance(value, str):
+        return " ".join(value.split())
+    return value
+
+
+def _item_summary(item: Any) -> str:
+    qty = item.quantity or 1
+    title = " ".join(item.title.split()) if item.title else ""
+    summary = f"{qty}x {title}".strip()
+    if item.asin:
+        summary = f"{summary} ({item.asin})"
+    return summary
+
+
+def _order_csv_row(o: Order) -> dict:
+    recipient = getattr(o, "recipient", None)
+    return {
+        "index": o.index,
+        "order_number": o.order_number,
+        "order_placed_date": o.order_placed_date,
+        "cancelled": o.cancelled,
+        "grand_total": o.grand_total,
+        "grand_total_ttc": o.grand_total_ttc,
+        "subtotal": o.subtotal,
+        "shipping_total": o.shipping_total,
+        "free_shipping": o.free_shipping,
+        "total_before_tax": o.total_before_tax,
+        "estimated_tax": o.estimated_tax,
+        "gift_card": o.gift_card,
+        "gift_wrap": o.gift_wrap,
+        "import_fees_deposit": o.import_fees_deposit,
+        "promotion_applied": o.promotion_applied,
+        "coupon_savings": o.coupon_savings,
+        "reward_points": o.reward_points,
+        "subscription_discount": o.subscription_discount,
+        "multibuy_discount": o.multibuy_discount,
+        "amazon_discount": o.amazon_discount,
+        "refund_total": o.refund_total,
+        "payment_method": o.payment_method,
+        "payment_method_last_4": o.payment_method_last_4,
+        "recipient_name": recipient.name if recipient else None,
+        "recipient_address": recipient.address if recipient else None,
+        "item_count": len(o.items),
+        "items": "; ".join(_item_summary(i) for i in o.items),
+        "order_details_link": o.order_details_link,
+    }
+
+
+def _item_csv_row(item: Any, o: Order) -> dict:
+    seller = getattr(item, "seller", None)
+    return {
+        "asin": item.asin,
+        "title": item.title,
+        "quantity": item.quantity,
+        "price": item.price,
+        "condition": item.condition,
+        "seller": getattr(seller, "name", seller),
+        "return_status": item.return_status,
+        "return_eligible_date": item.return_eligible_date,
+        "link": item.link,
+        "image_link": item.image_link,
+        "order_number": o.order_number,
+        "order_placed_date": o.order_placed_date,
+        "order_grand_total": o.grand_total,
+    }
+
+
+def _write_csv(fieldnames: List[str],
+               rows: Iterable[dict]) -> str:
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore", lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: _csv_clean(value) for key, value in row.items()})
+    return output.getvalue()
+
+
+def _orders_to_csv(orders: List[Order],
+                   level: str) -> str:
+    if level == "item":
+        return _write_csv(ITEM_CSV_FIELDS,
+                          (_item_csv_row(item, o) for o in orders for item in o.items))
+    return _write_csv(ORDER_CSV_FIELDS, (_order_csv_row(o) for o in orders))
+
+
+def _transactions_to_csv(transactions: List[Transaction]) -> str:
+    rows = ({
+        "completed_date": t.completed_date,
+        "order_number": t.order_number,
+        "grand_total": t.grand_total,
+        "is_refund": t.is_refund,
+        "payment_method": t.payment_method,
+        "seller": getattr(t.seller, "name", t.seller),
+        "order_details_link": t.order_details_link,
+    } for t in transactions)
+    return _write_csv(TRANSACTION_CSV_FIELDS, rows)
+
+
+def _trackings_to_csv(trackings: List[ShipmentTracking]) -> str:
+    def _row(t: ShipmentTracking) -> dict:
+        events = "; ".join(
+            " ".join(str(part) for part in [e.event_date or "", e.time or "", e.status,
+                                            f"({e.location})" if e.location else ""] if part).strip()
+            for e in (t.events or [])
+        )
+        return {
+            "order_id": t.order_id,
+            "tracking_id": t.tracking_id,
+            "status": t.status,
+            "status_text": t.status_text,
+            "delivery_promise": t.delivery_promise,
+            "carrier": t.carrier,
+            "last_reached_milestone": t.last_reached_milestone,
+            "percent_complete": t.percent_complete,
+            "stops_remaining_message": t.stops_remaining_message,
+            "events": events,
+        }
+
+    return _write_csv(TRACKING_CSV_FIELDS, (_row(t) for t in trackings))
 
 
 if __name__ == "__main__":

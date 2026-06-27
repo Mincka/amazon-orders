@@ -8,6 +8,7 @@ from datetime import date
 import responses
 
 from amazonorders.exception import AmazonOrdersError, AmazonOrdersNotFoundError, AmazonOrdersAuthRedirectError
+from amazonorders.conf import AmazonOrdersConfig
 from amazonorders.orders import AmazonOrders
 from amazonorders.session import AmazonSession
 from tests.unittestcase import UnitTestCase
@@ -56,6 +57,99 @@ class TestOrders(UnitTestCase):
         self.assertIn("Amazon redirected to login.", str(cm.exception))
         self.assertFalse(self.amazon_session.is_authenticated)
         self.assertEqual(2, resp.call_count)
+
+    def test_get_order_history_years_unauthenticated(self):
+        # WHEN
+        with self.assertRaises(AmazonOrdersError) as cm:
+            self.amazon_orders.get_order_history_years()
+
+        self.assertEqual("Call AmazonSession.login() to authenticate first.", str(cm.exception))
+
+    @responses.activate
+    def test_get_order_history_years(self):
+        # GIVEN an authenticated session and a history landing page with a year-filter dropdown
+        self.amazon_session.is_authenticated = True
+        with open(os.path.join(self.RESOURCES_DIR, "orders", "order-history-2023-10.html"), "r",
+                  encoding="utf-8") as f:
+            responses.add(
+                responses.GET,
+                f"{self.test_config.constants.ORDER_HISTORY_URL}?timeFilter=year-{date.today().year}",
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        years = self.amazon_orders.get_order_history_years()
+
+        # THEN the dropdown's years are returned, newest first
+        self.assertTrue(years)
+        self.assertEqual(sorted(years, reverse=True), years)
+        self.assertIn(2023, years)
+        self.assertIn(2010, years)
+
+    def _fr_amazon_orders(self):
+        fr_config = AmazonOrdersConfig(data={
+            "domain": "amazon.fr",
+            "output_dir": self.test_output_dir,
+            "cookie_jar_path": self.test_cookie_jar_path,
+        })
+        fr_session = AmazonSession("some-username@gmail.com", "some-password", config=fr_config)
+        fr_session.is_authenticated = True
+        return AmazonOrders(fr_session), fr_config
+
+    @responses.activate
+    def test_get_order_fr(self):
+        # GIVEN an amazon.fr Order details page (French date, "€"/comma currency, French labels)
+        fr_orders, fr_config = self._fr_amazon_orders()
+        order_id = "403-1000010-1000010"
+        with open(os.path.join(self.RESOURCES_DIR, "orders", "order-details-fr.html"), "r",
+                  encoding="utf-8") as f:
+            resp = responses.add(
+                responses.GET,
+                f"{fr_config.constants.ORDER_DETAILS_URL}?orderID={order_id}",
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        order = fr_orders.get_order(order_id)
+
+        # THEN the full amazon.fr Order is parsed end to end
+        self.assertEqual(1, resp.call_count)
+        self.assertEqual(order_id, order.order_number)
+        self.assertEqual(date(2025, 12, 7), order.order_placed_date)
+        self.assertEqual(59.98, order.grand_total)
+        self.assertEqual(10.0, order.estimated_tax)
+        self.assertEqual("Mastercard World Elite", order.payment_method)
+        self.assertEqual(1234, order.payment_method_last_4)
+        self.assertEqual("Alex Laird", order.recipient.name)
+        self.assertIn("1 rue de la Paix", order.recipient.address)
+        self.assertIn("75000 Paris", order.recipient.address)
+        self.assertEqual(["B07YQDD94M", "B0CW5Y6PKG"], sorted(item.asin for item in order.items))
+
+    @responses.activate
+    def test_get_order_history_fr(self):
+        # GIVEN an amazon.fr Order history listing page with two order cards
+        fr_orders, fr_config = self._fr_amazon_orders()
+        with open(os.path.join(self.RESOURCES_DIR, "orders", "order-history-fr.html"), "r",
+                  encoding="utf-8") as f:
+            responses.add(
+                responses.GET,
+                f"{fr_config.constants.ORDER_HISTORY_URL}?timeFilter=year-2026",
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        orders = fr_orders.get_order_history(year=2026)
+
+        # THEN both amazon.fr Orders are parsed (order number, French date, "€" total)
+        self.assertEqual(2, len(orders))
+        by_number = {o.order_number: o for o in orders}
+        self.assertEqual(date(2026, 6, 26), by_number["403-1000001-1000001"].order_placed_date)
+        self.assertEqual(13.04, by_number["403-1000001-1000001"].grand_total)
+        self.assertEqual(date(2026, 3, 3), by_number["403-1000002-1000002"].order_placed_date)
+        self.assertEqual(9.99, by_number["403-1000002-1000002"].grand_total)
 
     def test_get_invoice_unauthenticated(self):
         # WHEN
@@ -113,6 +207,103 @@ class TestOrders(UnitTestCase):
         self.assertIn("was not found", str(cm.exception))
         self.assertEqual(1, resp1.call_count)
         self.assertEqual(1, resp2.call_count)
+
+    def test_get_tracking_unauthenticated(self):
+        # GIVEN
+        shipment = self._given_shipment_with_tracking_link("https://www.amazon.com/gp/your-account/ship-track")
+
+        # WHEN
+        with self.assertRaises(AmazonOrdersError) as cm:
+            self.amazon_orders.get_tracking(shipment)
+
+        self.assertEqual("Call AmazonSession.login() to authenticate first.", str(cm.exception))
+
+    def test_get_tracking_no_tracking_link(self):
+        # GIVEN
+        self.amazon_session.is_authenticated = True
+        shipment = self._given_shipment_with_tracking_link(None)
+
+        # WHEN
+        with self.assertRaises(AmazonOrdersError) as cm:
+            self.amazon_orders.get_tracking(shipment)
+
+        self.assertIn("no tracking_link", str(cm.exception))
+
+    @responses.activate
+    def test_get_tracking(self):
+        # GIVEN
+        self.amazon_session.is_authenticated = True
+        tracking_link = (f"{self.test_config.constants.BASE_URL}/gp/your-account/ship-track"
+                         "?itemId=okqpqqjullmvwo&orderId=403-1000001-1000001&packageIndex=0&shipmentId=T3Ry8rf34")
+        shipment = self._given_shipment_with_tracking_link(tracking_link)
+        with open(os.path.join(self.RESOURCES_DIR, "orders", "ship-track-fr.html"), "r", encoding="utf-8") as f:
+            resp = responses.add(responses.GET, tracking_link, body=f.read(), status=200)
+
+        # WHEN
+        tracking = self.amazon_orders.get_tracking(shipment)
+
+        # THEN
+        self.assertEqual(1, resp.call_count)
+        self.assertEqual("FR1234567890", tracking.tracking_id)
+        self.assertEqual("OUT_FOR_DELIVERY", tracking.status)
+        self.assertEqual("5 livraisons avant la vôtre.", tracking.stops_remaining_message)
+
+    def test_get_tracking_location_unauthenticated(self):
+        # GIVEN
+        tracking = self._given_shipment_tracking()
+
+        # WHEN
+        with self.assertRaises(AmazonOrdersError) as cm:
+            self.amazon_orders.get_tracking_location(tracking)
+
+        self.assertEqual("Call AmazonSession.login() to authenticate first.", str(cm.exception))
+
+    @responses.activate
+    def test_get_tracking_location(self):
+        # GIVEN
+        self.amazon_session.is_authenticated = True
+        tracking = self._given_shipment_tracking()
+        location_payload = {
+            "packageLocationDetails": {
+                "transporterDetails": {
+                    "geoLocation": {"latitude": 49.4372442, "longitude": 6.1143773}
+                },
+                "stopsRemaining": "4",
+                "trackingObjectId": "FR1234567890",
+                "trackingObjectState": "PICKED_UP",
+            },
+            "responseCode": "SUCCESS",
+            "success": True,
+        }
+        resp = responses.add(responses.POST, self.test_config.constants.MAP_TRACKING_URL,
+                             json=location_payload, status=200)
+
+        # WHEN
+        location = self.amazon_orders.get_tracking_location(tracking)
+
+        # THEN
+        self.assertEqual(1, resp.call_count)
+        self.assertEqual("4", location["packageLocationDetails"]["stopsRemaining"])
+        self.assertEqual(49.4372442,
+                         location["packageLocationDetails"]["transporterDetails"]["geoLocation"]["latitude"])
+
+    def _given_shipment_with_tracking_link(self, tracking_link):
+        from bs4 import BeautifulSoup
+
+        from amazonorders.entity.shipment import Shipment
+
+        shipment = Shipment(BeautifulSoup("<div></div>", self.test_config.bs4_parser), self.test_config)
+        shipment.tracking_link = tracking_link
+        return shipment
+
+    def _given_shipment_tracking(self):
+        from bs4 import BeautifulSoup
+
+        from amazonorders.entity.shipment_tracking import ShipmentTracking
+
+        with open(os.path.join(self.RESOURCES_DIR, "orders", "ship-track-fr.html"), "r", encoding="utf-8") as f:
+            parsed = BeautifulSoup(f.read(), self.test_config.bs4_parser)
+        return ShipmentTracking(parsed, self.test_config)
 
     @responses.activate
     def test_get_order_history_session_expires(self):

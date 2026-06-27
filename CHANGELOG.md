@@ -6,6 +6,36 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased](https://github.com/alexdlaird/amazon-orders/compare/4.4.0...HEAD)
 
+### Added
+
+- `AmazonOrders.get_tracking()` to fetch and parse a Shipment's parcel-tracking (`ship-track`) page into a new `ShipmentTracking` entity, capturing the delivery promise/window, the "X deliveries before yours" callout, the carrier tracking number, machine- and human-readable status, milestone progress, the detailed event history, and the destination GPS coordinates.
+- `AmazonOrders.get_tracking_location()` for an opt-in, real-time courier-location lookup (current GPS + stops-remaining) via Amazon's map-tracking endpoint.
+- `ShipmentTracking`, `TrackingEvent`, and `TrackingMilestone` entities (overridable via the `shipment_tracking_class`, `tracking_event_class`, and `tracking_milestone_class` config keys).
+- `track` CLI command (`amazon-orders track <ORDER_ID>`) to print live parcel-tracking details for each Shipment in an Order, with a `--location` flag for the real-time courier-location lookup and `--format json` support.
+- `Parsable.to_dict()` serializes any entity (Order, Transaction, etc.) to a JSON-serializable `dict`, recursively converting nested entities, dates (to ISO 8601), and collections.
+- `--format json` option on the `history`, `order`, and `transactions` CLI commands, emitting machine-readable JSON to stdout (banner and progress messages suppressed) for piping into other tools.
+- `--format csv` option on the `history`, `order`, `transactions`, and `track` CLI commands. For `history`/`order`, a `--csv-level` flag selects either order-level output (one row per Order, with all Items collapsed into a single cell separated by `;`) or item-level output (one row per Item, keyed by the Item's ASIN, carrying the parent Order's number, date, and grand total).
+- `history --all-years` flag (and `AmazonOrders.get_order_history_years()`) to fetch every year the account has Order history for, newest first, in a single command. The available years are discovered from Amazon's time-period filter, so `amazon-orders --format csv history --all-years --full-details` produces a complete export across an account's entire history.
+- `Item.asin` field, extracting Amazon's product code from the Item link (`/dp/<ASIN>`, `/gp/product/<ASIN>`).
+- `Order.import_fees_deposit` field, capturing the import-fees deposit charged on international orders (amazon.fr "Acompte Frais d'Import").
+- `Order.grand_total_ttc` field, the amazon.fr "Montant total TTC" — the tax-included amount actually charged after any gift card or credit.
+- `Item.return_status` field, capturing the full return-window status text (e.g. "Return eligible through ...", amazon.fr "Fenêtre de retour fermée le ...") from both the order details page and the history listing.
+- Transaction history support for storefronts that render the payments page with Next.js (e.g. `amazon.fr`), parsed from the page's embedded `__NEXT_DATA__` JSON. Localized dates and currency formats are handled, and refunds are detected from Amazon's locale-independent transaction status.
+- Localized currency display for `amazon.fr` text output: `Constants.format_currency()` renders the French way (`1 234,50 €` — euro suffix, comma decimal, space thousands separator) instead of `€1,234.50`. The `.com` output is unchanged (`$1,234.50`).
+- A French `Accept-Language` header (`fr-FR`) and the `frflex` OpenID `assoc_handle` are now sent for `amazon.fr`.
+
+### Changed
+
+- This fork's non-`.com` locale support is scoped to the French `amazon.fr` site only. The speculative per-region maps (currency, language, and `assoc_handle` for unverified TLDs) were removed in favor of verified French values; any other domain falls back to the `.com` defaults.
+
+### Fixed
+
+- Persisted sessions on non-`.com` marketplaces (`amazon.fr`, `amazon.de`, etc.) are now recognized as authenticated. Regional stores set an `x-acb<tld>` identity cookie (e.g. `x-acbfr`) rather than `x-main`, so `auth_cookies_stored()` matched on `x-main` only and every command re-prompted for credentials despite a valid saved session. Authentication cookies are now matched (and cleared on logout) by the `x-main`/`x-acb` name prefixes.
+- Digital orders (e.g. amazon.fr Audible/Kindle, order numbers starting `D01-`) no longer emit a spurious "grand_total could not be parsed" warning. Their total renders in a different header column (now matched) and may be non-monetary (e.g. "1 crédit Audible"); a located-but-non-monetary total is treated as absent rather than a parse failure.
+- Cancelled amazon.fr orders are now recognized as cancelled (status "Annulé"/"Annulé(s)"/"Annulée"), so their (absent) totals are skipped instead of emitting a "grand_total could not be parsed" warning, and `Order.cancelled` is correctly `True`. Previously only the English "Cancelled" status was detected.
+- `--full-details` now populates the order summary fields (`subtotal`, `shipping_total`, `total_before_tax`, `estimated_tax`, `gift_card`, etc.) on amazon.fr orders. The order-summary parser matched English labels only, so French pages ("Articles", "Livraison", "Total hors TVA", "Estimation de la TVA", "Montant du chèque-cadeau") yielded nothing; label matching now accepts locale aliases. The order details grand total is also matched locale-independently (the bold "Montant total TTC" / "Grand Total" summary row), fixing the "grand_total could not be parsed" warning on the `order` command for amazon.fr.
+- `amazon-orders transactions` no longer fails with "Could not parse Transaction history" on `amazon.fr` and other Next.js-rendered storefronts.
+
 ## [4.4.0](https://github.com/alexdlaird/amazon-orders/compare/4.3.1...4.4.0) - 2026-06-12
 
 ### Added

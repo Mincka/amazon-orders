@@ -2,6 +2,7 @@ __copyright__ = "Copyright (c) 2024-2025 Alex Laird"
 __license__ = "MIT"
 
 import datetime
+import json
 import os
 from unittest.mock import patch
 
@@ -10,7 +11,11 @@ from bs4 import BeautifulSoup
 
 from amazonorders.exception import AmazonOrdersError, AmazonOrdersAuthRedirectError
 from amazonorders.session import AmazonSession
-from amazonorders.transactions import AmazonTransactions, _parse_transaction_form_tag
+from amazonorders.transactions import (
+    AmazonTransactions,
+    _parse_transaction_form_tag,
+    _parse_transaction_next_data,
+)
 from tests.unittestcase import UnitTestCase
 
 
@@ -296,6 +301,143 @@ class TestTransactions(UnitTestCase):
 
         # THEN
         self.assertEqual(0, len(transactions))
+
+    @responses.activate
+    @patch("amazonorders.transactions.datetime", wraps=datetime)
+    def test_get_transactions_fr(self, mock_today):
+        # GIVEN
+        mock_today.date.today.return_value = datetime.date(2026, 6, 27)
+        self.amazon_session.is_authenticated = True
+        with open(os.path.join(self.RESOURCES_DIR, "transactions", "get-transactions-fr.html"), "r",
+                  encoding="utf-8") as f:
+            resp = responses.add(
+                responses.POST,
+                f"{self.test_config.constants.TRANSACTION_HISTORY_URL}",
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        transactions = self.amazon_transactions.get_transactions(keep_paging=False)
+
+        # THEN
+        self.assertEqual(3, len(transactions))
+
+        charge = transactions[0]
+        self.assertEqual(charge.completed_date, datetime.date(2026, 6, 26))
+        self.assertEqual(charge.payment_method, "Mastercard World Elite ****1234")
+        self.assertEqual(charge.payment_method_last_4, "1234")
+        self.assertEqual(charge.grand_total, -13.04)
+        self.assertFalse(charge.is_refund)
+        self.assertEqual(charge.order_number, "403-1000001-1000001")
+        self.assertEqual(charge.order_details_link,
+                         "https://www.amazon.fr/gp/css/summary/edit.html?orderID=403-1000001-1000001")
+        self.assertEqual(charge.seller, "Amazon.fr")
+
+        refund = transactions[1]
+        self.assertEqual(refund.completed_date, datetime.date(2026, 5, 21))
+        self.assertEqual(refund.grand_total, 9.99)
+        self.assertTrue(refund.is_refund)
+        self.assertEqual(refund.order_number, "407-1000002-1000002")
+        self.assertEqual(refund.seller, "AMZN Mktp FR")
+
+        # A gift-card charge with a localized thousands separator and no associated Order.
+        gift_card = transactions[2]
+        self.assertEqual(gift_card.completed_date, datetime.date(2026, 4, 7))
+        self.assertEqual(gift_card.payment_method, "Carte cadeau Amazon")
+        self.assertIsNone(gift_card.payment_method_last_4)
+        self.assertEqual(gift_card.grand_total, -1234.56)
+        self.assertFalse(gift_card.is_refund)
+        self.assertIsNone(gift_card.order_number)
+        self.assertIsNone(gift_card.order_details_link)
+
+        self.assertEqual(1, resp.call_count)
+
+    @responses.activate
+    @patch("amazonorders.transactions.datetime", wraps=datetime)
+    def test_get_transactions_fr_paginates_via_iris(self, mock_today):
+        # GIVEN a first Next.js page with more pages, and two JSON pagination API responses
+        mock_today.date.today.return_value = datetime.date(2026, 6, 27)
+        self.amazon_session.is_authenticated = True
+        with open(os.path.join(self.RESOURCES_DIR, "transactions", "get-transactions-fr-paged.html"),
+                  "r", encoding="utf-8") as f:
+            first_page = responses.add(
+                responses.POST, self.test_config.constants.TRANSACTION_HISTORY_URL,
+                body=f.read(), status=200)
+        with open(os.path.join(self.RESOURCES_DIR, "transactions", "get-transactions-fr-iris-page1.json"),
+                  "r", encoding="utf-8") as f:
+            responses.add(
+                responses.POST, self.test_config.constants.TRANSACTION_HISTORY_IRIS_URL,
+                body=f.read(), status=200, content_type="application/json")
+        with open(os.path.join(self.RESOURCES_DIR, "transactions", "get-transactions-fr-iris-page2.json"),
+                  "r", encoding="utf-8") as f:
+            responses.add(
+                responses.POST, self.test_config.constants.TRANSACTION_HISTORY_IRIS_URL,
+                body=f.read(), status=200, content_type="application/json")
+
+        # WHEN
+        transactions = self.amazon_transactions.get_transactions(days=400)
+
+        # THEN all three pages' Transactions are returned, newest-first
+        self.assertEqual(3, len(transactions))
+        self.assertEqual(["111-1111111-1111111", "222-2222222-2222222", "333-3333333-3333333"],
+                         [t.order_number for t in transactions])
+        # page 1 (Next.js) card charge, page 2 (iris) gift-card charge, page 3 (iris) refund
+        self.assertEqual("Mastercard World Elite ****1234", transactions[0].payment_method)
+        self.assertEqual("Chèque-cadeau Amazon", transactions[1].payment_method)
+        self.assertEqual(-20.00, transactions[1].grand_total)
+        self.assertTrue(transactions[2].is_refund)
+        self.assertEqual(5.00, transactions[2].grand_total)
+
+        # AND the JSON API was paged twice, advancing the cursor, with the upx token header
+        self.assertEqual(1, first_page.call_count)
+        iris_calls = [c for c in responses.calls if "iris" in c.request.url]
+        self.assertEqual(2, len(iris_calls))
+        self.assertEqual("cursor-1", json.loads(iris_calls[0].request.body)["exclusiveStartKey"])
+        self.assertEqual("cursor-2", json.loads(iris_calls[1].request.body)["exclusiveStartKey"])
+        self.assertEqual("test-upx-token", iris_calls[0].request.headers["x-amzn-upx-token"])
+
+    def test_parse_transaction_next_data_returns_iris_context_when_more_pages(self):
+        # GIVEN a first page that has more pages, with the pagination token present
+        next_data = {
+            "props": {"pageProps": {
+                "token": "some-upx-token",
+                "request": {"locale": "fr_FR"},
+                "state": {"transactionResponseState": {
+                    "visibleTransactionResponse": {"transactionList": []},
+                    "hasMore": True,
+                    "lastEvaluatedPageKey": "some-cursor",
+                }},
+            }}
+        }
+
+        # WHEN
+        transactions, iris_context = _parse_transaction_next_data(next_data, self.test_config)
+
+        # THEN the pagination context needed to fetch the next page is returned
+        self.assertEqual([], transactions)
+        self.assertEqual("some-upx-token", iris_context["token"])
+        self.assertEqual("some-cursor", iris_context["exclusive_start_key"])
+        self.assertEqual("fr_FR", iris_context["locale"])
+
+    def test_parse_transaction_next_data_warns_when_token_missing(self):
+        # GIVEN more pages exist but the page is missing the pagination token
+        next_data = {
+            "props": {"pageProps": {"state": {"transactionResponseState": {
+                "visibleTransactionResponse": {"transactionList": []},
+                "hasMore": True,
+                "lastEvaluatedPageKey": "some-cursor",
+            }}}}
+        }
+
+        # WHEN
+        with self.assertLogs("amazonorders.transactions", level="WARNING") as logs:
+            transactions, iris_context = _parse_transaction_next_data(next_data, self.test_config)
+
+        # THEN no paging is attempted and the caller is warned
+        self.assertEqual([], transactions)
+        self.assertIsNone(iris_context)
+        self.assertTrue(any("pagination token could not be found" in m for m in logs.output))
 
     def test_parse_transaction_form_tag(self):
         # GIVEN
