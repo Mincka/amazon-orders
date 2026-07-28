@@ -130,6 +130,14 @@ class Constants:
     TRANSACTION_HISTORY_IRIS_URL = f"{BASE_URL}{TRANSACTION_HISTORY_IRIS_ROUTE}"
 
     ##########################################################################
+    # URLs for GiftCardBalance
+    ##########################################################################
+
+    # "Your account balance" — the prepaid gift card credit spent before the payment method.
+    GIFT_CARD_BALANCE_ROUTE = "/gp/css/gc/balance"
+    GIFT_CARD_BALANCE_URL = f"{BASE_URL}{GIFT_CARD_BALANCE_ROUTE}"
+
+    ##########################################################################
     # URLs for ShipmentTracking
     ##########################################################################
 
@@ -251,6 +259,7 @@ class Constants:
         self.TRANSACTION_HISTORY_URL = f"{base_url}{self.TRANSACTION_HISTORY_ROUTE}"
         self.TRANSACTION_HISTORY_IRIS_URL = f"{base_url}{self.TRANSACTION_HISTORY_IRIS_ROUTE}"
         self.MAP_TRACKING_URL = f"{base_url}{self.MAP_TRACKING_ROUTE}"
+        self.GIFT_CARD_BALANCE_URL = f"{base_url}{self.GIFT_CARD_BALANCE_ROUTE}"
 
         host = urlparse(base_url).netloc.lower().split(":")[0]
         if host.startswith("www."):

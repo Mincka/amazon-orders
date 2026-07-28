@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import platform
+import sys
 import time
 from typing import Any, Iterable, List, Optional
 
@@ -17,7 +18,9 @@ import click
 from click.core import Context
 
 from amazonorders import __version__, util
+from amazonorders.balance import AmazonBalance
 from amazonorders.conf import AmazonOrdersConfig
+from amazonorders.entity.gift_card_balance import GiftCardBalance
 from amazonorders.entity.order import Order
 from amazonorders.entity.shipment_tracking import ShipmentTracking
 from amazonorders.entity.transaction import Transaction
@@ -76,6 +79,10 @@ class IOClick(IODefault):
               help="When --format is csv, emit either one row per Order (with all Items joined into a "
                    "single cell, separated by \";\") or one row per Item (keyed by the Item's ASIN). "
                    "Only applies to the history and order commands.")
+@click.option("--output", "output_path",
+              help="Write json/csv output to this UTF-8 encoded file instead of stdout. This bypasses the "
+                   "console entirely, avoiding encoding corruption of accented characters (e.g. on Windows, "
+                   "where shell redirection re-encodes stdout). Only applies when --format is json or csv.")
 @click.pass_context
 def amazon_orders_cli(ctx: Context,
                       **kwargs: Any) -> None:
@@ -91,6 +98,14 @@ def amazon_orders_cli(ctx: Context,
 
     Documentation can be found at https://amazon-orders.readthedocs.io.
     """
+    # Ensure stdout itself emits UTF-8 so the stdout path (and any shell redirection) does not get
+    # re-encoded to the platform's ANSI/OEM code page, which mangles accented characters on Windows.
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (ValueError, OSError):
+            pass
+
     if ctx.invoked_subcommand != "version" and kwargs.get("output_format") not in ("json", "csv"):
         _print_banner()
 
@@ -224,9 +239,9 @@ Order History for {filter_description}{optional_start_index}{optional_full_detai
         end_time = time.time()
 
         if output_format == "json":
-            click.echo(json.dumps([o.to_dict() for o in collected], indent=2, ensure_ascii=False))
+            _emit_machine_output(ctx, json.dumps([o.to_dict() for o in collected], indent=2, ensure_ascii=False))
         elif output_format == "csv":
-            click.echo(_orders_to_csv(collected, csv_level), nl=False)
+            _emit_machine_output(ctx, _orders_to_csv(collected, csv_level), nl=False)
         else:
             click.echo(
                 "... {total} Orders parsed in {time} seconds.\n".format(total=total,
@@ -259,9 +274,9 @@ def order(ctx: Context,
 
         output_format = ctx.obj.get("output_format", "text")
         if output_format == "json":
-            click.echo(json.dumps(o.to_dict(), indent=2, ensure_ascii=False))
+            _emit_machine_output(ctx, json.dumps(o.to_dict(), indent=2, ensure_ascii=False))
         elif output_format == "csv":
-            click.echo(_orders_to_csv([o], ctx.obj.get("csv_level", "order")), nl=False)
+            _emit_machine_output(ctx, _orders_to_csv([o], ctx.obj.get("csv_level", "order")), nl=False)
         else:
             click.echo(f"{_order_output(o, config)}\n")
     except AmazonOrdersAuthRedirectError:
@@ -318,9 +333,9 @@ def track(ctx: Context,
                     click.echo(f"  Live Location: {live_location}\n")
 
         if output_format == "json":
-            click.echo(json.dumps(trackings, indent=2, ensure_ascii=False))
+            _emit_machine_output(ctx, json.dumps(trackings, indent=2, ensure_ascii=False))
         elif output_format == "csv":
-            click.echo(_trackings_to_csv(tracking_objects), nl=False)
+            _emit_machine_output(ctx, _trackings_to_csv(tracking_objects), nl=False)
         elif not trackings:
             click.echo("Info: No Shipments with tracking were found for this Order.\n")
     except AmazonOrdersAuthRedirectError:
@@ -370,13 +385,44 @@ Transaction History for {days} days
         end_time = time.time()
 
         if output_format == "json":
-            click.echo(json.dumps([t.to_dict() for t in collected], indent=2, ensure_ascii=False))
+            _emit_machine_output(ctx, json.dumps([t.to_dict() for t in collected], indent=2, ensure_ascii=False))
         elif output_format == "csv":
-            click.echo(_transactions_to_csv(collected), nl=False)
+            _emit_machine_output(ctx, _transactions_to_csv(collected), nl=False)
         else:
             click.echo(
                 "... {total} Transactions parsed in {time} seconds.\n".format(total=total,
                                                                               time=int(end_time - start_time)))
+    except AmazonOrdersAuthRedirectError:
+        _prompt_to_reauth_flow()
+    except AmazonOrdersError as e:
+        logger.debug("An error occurred.", exc_info=True)
+        ctx.fail(str(e))
+
+
+@amazon_orders_cli.command()
+@click.pass_context
+def balance(ctx: Context) -> None:
+    """
+    Get the gift card balance of the Amazon account (the prepaid credit spent before the payment
+    method on an Order).
+    """
+    amazon_session = ctx.obj["amazon_session"]
+
+    try:
+        _authenticate(amazon_session)
+
+        amazon_balance = AmazonBalance(amazon_session,
+                                       config=ctx.obj["conf"])
+
+        b = amazon_balance.get_gift_card_balance()
+
+        output_format = ctx.obj.get("output_format", "text")
+        if output_format == "json":
+            _emit_machine_output(ctx, json.dumps(b.to_dict(), indent=2, ensure_ascii=False))
+        elif output_format == "csv":
+            _emit_machine_output(ctx, _balance_to_csv(b), nl=False)
+        else:
+            click.echo(f"Gift Card Balance: {b.value_str}\n")
     except AmazonOrdersAuthRedirectError:
         _prompt_to_reauth_flow()
     except AmazonOrdersError as e:
@@ -455,6 +501,22 @@ def version(ctx: Context) -> None:
 
 def _print_banner() -> None:
     click.echo(banner.format(version=__version__))
+
+
+def _emit_machine_output(ctx: Context,
+                         payload: str,
+                         nl: bool = True) -> None:
+    """Emit machine-readable (json/csv) output. When ``--output`` is given, write the payload to that
+    file as UTF-8 (bypassing the console, so accented characters survive); otherwise echo to stdout."""
+    output_path = ctx.obj.get("output_path")
+    if output_path:
+        # newline="" disables platform newline translation so the file matches the payload exactly
+        # (preserving the "\n" line endings the CSV writer emits, just as the stdout path does).
+        with open(output_path, "w", encoding="utf-8", newline="") as f:
+            f.write(payload)
+        click.echo(f"Info: Output written to {output_path}\n")
+    else:
+        click.echo(payload, nl=nl)
 
 
 def _authenticate(amazon_session: AmazonSession,
@@ -606,6 +668,7 @@ TRACKING_CSV_FIELDS = [
     "order_id", "tracking_id", "status", "status_text", "delivery_promise",
     "carrier", "last_reached_milestone", "percent_complete", "stops_remaining_message", "events",
 ]
+BALANCE_CSV_FIELDS = ["value", "currency", "value_str"]
 
 
 def _csv_clean(value: Any) -> Any:
@@ -711,6 +774,11 @@ def _transactions_to_csv(transactions: List[Transaction]) -> str:
         "order_details_link": t.order_details_link,
     } for t in transactions)
     return _write_csv(TRANSACTION_CSV_FIELDS, rows)
+
+
+def _balance_to_csv(b: GiftCardBalance) -> str:
+    return _write_csv(BALANCE_CSV_FIELDS,
+                      [{"value": b.value, "currency": b.currency, "value_str": b.value_str}])
 
 
 def _trackings_to_csv(trackings: List[ShipmentTracking]) -> str:

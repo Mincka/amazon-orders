@@ -17,6 +17,11 @@ Main Interface
     :private-members:
     :show-inheritance:
 
+.. automodule:: amazonorders.balance
+    :members:
+    :private-members:
+    :show-inheritance:
+
 Session Management
 ------------------
 
@@ -86,6 +91,11 @@ Entities
     :show-inheritance:
 
 .. automodule:: amazonorders.entity.transaction
+    :members:
+    :private-members:
+    :show-inheritance:
+
+.. automodule:: amazonorders.entity.gift_card_balance
     :members:
     :private-members:
     :show-inheritance:

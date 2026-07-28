@@ -22,3 +22,6 @@ scripts/*.html
 # Claude Code worktrees and local one-off patch files
 .claude/
 *.patch
+
+# Local CLI exports: real order history, never to be committed
+export-*.json

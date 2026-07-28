@@ -186,6 +186,43 @@ class TestCli(UnitTestCase):
         self.assertNotIn("config", data)
 
     @responses.activate
+    def test_order_command_json_output_file_is_utf8(self):
+        # GIVEN
+        order_id = "112-2961628-4757846"
+        self.given_unauthenticated_home_page()
+        self.given_login_responses_success()
+        with open(os.path.join(self.RESOURCES_DIR, "orders", "order-details-112-2961628-4757846.html"), "r",
+                  encoding="utf-8") as f:
+            responses.add(
+                responses.GET,
+                f"{self.test_config.constants.ORDER_DETAILS_URL}?orderID={order_id}",
+                body=f.read(),
+                status=200,
+            )
+        output_path = os.path.join(os.path.dirname(self.test_config.config_path), "export.json")
+
+        # WHEN
+        response = self.runner.invoke(amazon_orders_cli,
+                                      [
+                                          "--config-path", self.test_config.config_path,
+                                          "--username", "some-username@gmail.com",
+                                          "--password", "some-password",
+                                          "--format", "json",
+                                          "--output", output_path,
+                                          "order", order_id
+                                      ])
+
+        # THEN the payload is written to the file as UTF-8 (no BOM), not to stdout
+        self.assertEqual(0, response.exit_code)
+        self.assertIn("Output written to", response.output)
+        self.assertTrue(os.path.exists(output_path))
+        with open(output_path, "rb") as f:
+            raw = f.read()
+        self.assertNotEqual(b"\xef\xbb\xbf", raw[:3])
+        data = json.loads(raw.decode("utf-8"))
+        self.assertEqual(order_id, data["order_number"])
+
+    @responses.activate
     def test_history_command_json_format(self):
         # GIVEN
         year = 2023
@@ -552,6 +589,99 @@ class TestCli(UnitTestCase):
         self.assert_login_responses_success()
         self.assertIn("1 Transactions parsed", response.output)
         self.assertIn("Transaction: 2024-10-11\n  Order #123-4567890-1234567\n  Grand Total: -$45.19", response.output)
+
+    @responses.activate
+    def test_balance_command(self):
+        # GIVEN
+        self.given_unauthenticated_home_page()
+        self.given_login_responses_success()
+        with open(os.path.join(self.RESOURCES_DIR, "balance", "balance.html"), "r", encoding="utf-8") as f:
+            resp = responses.add(
+                responses.GET,
+                self.test_config.constants.GIFT_CARD_BALANCE_URL,
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        response = self.runner.invoke(
+            amazon_orders_cli,
+            [
+                "--config-path", self.test_config.config_path,
+                "--username", "some-username@gmail.com",
+                "--password", "some-password",
+                "balance",
+            ],
+        )
+
+        # THEN
+        self.assertEqual(0, response.exit_code)
+        self.assertEqual(1, resp.call_count)
+        self.assert_login_responses_success()
+        self.assertIn("Gift Card Balance: $25.00", response.output)
+
+    @responses.activate
+    def test_balance_command_json_format(self):
+        # GIVEN
+        self.given_unauthenticated_home_page()
+        self.given_login_responses_success()
+        with open(os.path.join(self.RESOURCES_DIR, "balance", "balance.html"), "r", encoding="utf-8") as f:
+            responses.add(
+                responses.GET,
+                self.test_config.constants.GIFT_CARD_BALANCE_URL,
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        response = self.runner.invoke(
+            amazon_orders_cli,
+            [
+                "--config-path", self.test_config.config_path,
+                "--username", "some-username@gmail.com",
+                "--password", "some-password",
+                "--format", "json",
+                "balance",
+            ],
+        )
+
+        # THEN
+        self.assertEqual(0, response.exit_code)
+        data = json.loads(response.output)
+        self.assertEqual(25.00, data["value"])
+        self.assertEqual("$25.00", data["value_str"])
+
+    @responses.activate
+    def test_balance_command_csv_format(self):
+        # GIVEN
+        self.given_unauthenticated_home_page()
+        self.given_login_responses_success()
+        with open(os.path.join(self.RESOURCES_DIR, "balance", "balance.html"), "r", encoding="utf-8") as f:
+            responses.add(
+                responses.GET,
+                self.test_config.constants.GIFT_CARD_BALANCE_URL,
+                body=f.read(),
+                status=200,
+            )
+
+        # WHEN
+        response = self.runner.invoke(
+            amazon_orders_cli,
+            [
+                "--config-path", self.test_config.config_path,
+                "--username", "some-username@gmail.com",
+                "--password", "some-password",
+                "--format", "csv",
+                "balance",
+            ],
+        )
+
+        # THEN
+        self.assertEqual(0, response.exit_code)
+        rows = list(csv.DictReader(io.StringIO(response.output)))
+        self.assertEqual(1, len(rows))
+        self.assertEqual("25.0", rows[0]["value"])
+        self.assertEqual("$25.00", rows[0]["value_str"])
 
     @responses.activate
     def test_history_command_error(self):

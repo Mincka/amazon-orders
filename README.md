@@ -19,10 +19,14 @@ order-summary labels, and authentication are handled. Other Amazon domains can b
 For a full export of an account's entire history to CSV:
 
 ```sh
-amazon-orders --format csv history --all-years --full-details > orders.csv
+amazon-orders --format csv --output orders.csv history --all-years --full-details
 # or one row per item (keyed by ASIN):
-amazon-orders --format csv --csv-level item history --all-years --full-details > items.csv
+amazon-orders --format csv --csv-level item --output items.csv history --all-years --full-details
 ```
+
+Use `--output PATH` (rather than shell redirection with `>`) for `json`/`csv` exports: it writes the
+file as UTF-8 directly, so accented characters (e.g. from `amazon.fr`) are preserved. Plain `>`
+redirection re-encodes through the console code page on Windows and corrupts them.
 
 > **Note:** This package works by parsing data from Amazon's consumer-facing website. A periodic build validates
 > functionality to ensure its stability, but as Amazon provides no official API to use, older versions of this
@@ -84,6 +88,7 @@ amazon-orders login
 amazon-orders history --year 2023
 amazon-orders history --last-30-days
 amazon-orders history --last-3-months
+amazon-orders balance
 ```
 
 ### Automating Authentication

@@ -292,3 +292,13 @@ class Selectors:
         "div.apx-transactions-line-item-component-container a.a-link-normal"]
     FIELD_TRANSACTION_SELLER_NAME_SELECTOR = [
         "div.apx-transactions-line-item-component-container :has(a.a-link-normal) + div"]
+
+    #####################################
+    # CSS selectors for GiftCardBalance
+    #####################################
+
+    # The balance is rendered in its own span on every storefront; the section fallbacks cover a
+    # page that drops the id, and are scoped to the balance box so no other amount can match.
+    FIELD_GIFT_CARD_BALANCE_SELECTOR = ["#gc-ui-balance-gc-balance-value",
+                                        ".gc-balance-left-section .a-color-success",
+                                        ".gc-balance-box .a-color-success"]
